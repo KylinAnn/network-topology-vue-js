@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { isStartTask} from '@/lib/taskNetwork'
+import { RELATION_TYPES } from '@/lib/cpm'
 
 const props = defineProps({
   tasks: { type: Array, required: true },
@@ -12,6 +13,12 @@ const emit = defineEmits(['save', 'restore'])
 
 const modalTaskId = ref(null)
 const draftPredecessors = ref([])
+const relationOptions = [
+  { value: 'FS', label: 'FS 完成→开始' },
+  { value: 'SS', label: 'SS 开始→开始' },
+  { value: 'FF', label: 'FF 完成→完成' },
+  { value: 'SF', label: 'SF 开始→完成' },
+].filter((option) => RELATION_TYPES.includes(option.value))
 
 const modalTask = computed(() =>
   props.tasks.find((t) => t.id === modalTaskId.value) ?? null,
@@ -21,7 +28,8 @@ function draftPredecessorLabel() {
   if (draftPredecessors.value.length === 0) return '无前置'
   const names = draftPredecessors.value.map((link) => {
     const name = props.tasks.find((task) => task.id === link.taskId)?.label ?? link.taskId
-    return link.lagDays > 0 ? `${name}（+${link.lagDays}天）` : name
+    const relation = link.relationType ?? 'FS'
+    return `${name}（${relation}${link.lagDays > 0 ? ` +${link.lagDays}天` : ''}）`
   })
   return names.join('、')
 }
@@ -30,7 +38,8 @@ function predecessorLabel(task) {
   if (isStartTask(task) || task.predecessors.length === 0) return '无前置'
   const names = task.predecessors.map((link) => {
     const name = props.tasks.find((candidate) => candidate.id === link.taskId)?.label ?? link.taskId
-    return link.lagDays > 0 ? `${name}（+${link.lagDays}天）` : name
+    const relation = link.relationType ?? 'FS'
+    return `${name}（${relation}${link.lagDays > 0 ? ` +${link.lagDays}天` : ''}）`
   })
   return names.join('、')
 }
@@ -52,7 +61,7 @@ function toggleDraftPredecessor(predId) {
   if (index >= 0) {
     draftPredecessors.value.splice(index, 1)
   } else {
-    draftPredecessors.value.push({ taskId: predId, lagDays: 0 })
+    draftPredecessors.value.push({ taskId: predId, relationType: 'FS', lagDays: 0 })
   }
 }
 
@@ -65,6 +74,11 @@ function setDraftLag(predId, value) {
   if (!link) return
   const lag = Number(value)
   link.lagDays = Number.isFinite(lag) ? Math.max(0, Math.round(lag)) : 0
+}
+
+function setDraftRelation(predId, value) {
+  const link = draftLink(predId)
+  if (link) link.relationType = RELATION_TYPES.includes(value) ? value : 'FS'
 }
 
 function openModal(task) {
@@ -105,7 +119,7 @@ function normalizeDuration(task) {
       <div>
         <p class="eyebrow">SOURCE DATA</p>
         <h2>网络计划源数据</h2>
-        <p>只编辑工期、FS 前置关系及间隔；计划日期与时差由 CPM 正推/反推生成。</p>
+        <p>只编辑工期、前置关系类型及间隔；计划日期与时差由 CPM 正推/反推生成。</p>
         <p class="baseline-note">项目基准开始：<strong>{{ projectStart }}</strong></p>
       </div>
       <div class="panel-actions">
@@ -122,7 +136,7 @@ function normalizeDuration(task) {
           <tr>
             <th>工作</th>
             <th>工期（天）</th>
-            <th>前置任务 / 间隔</th>
+            <th>前置任务 / 关系 / 间隔</th>
             <th>理想开始（ES）</th>
             <th>理想结束（EF）</th>
             <th>最迟开始（LS）</th>
@@ -186,7 +200,7 @@ function normalizeDuration(task) {
             <div>
               <p class="modal-eyebrow">前置任务</p>
               <h3 :id="`pred-modal-${modalTask.id}`">{{ modalTask.label }}</h3>
-              <p class="modal-sub">可多选；间隔指前置完成到本任务开始的等待天数。</p>
+              <p class="modal-sub">可多选；可分别设置 FS、SS、FF、SF 关系和前置间隔。</p>
             </div>
             <button type="button" class="modal-close" aria-label="关闭" @click="closeModal">×</button>
           </header>
@@ -209,6 +223,17 @@ function normalizeDuration(task) {
                 />
                 <span>{{ candidate.label }}</span>
               </label>
+              <select
+                class="relation-select"
+                :disabled="!isDraftSelected(candidate.id)"
+                :value="draftLink(candidate.id)?.relationType ?? 'FS'"
+                :aria-label="`${candidate.label}前置关系类型`"
+                @change="setDraftRelation(candidate.id, $event.target.value)"
+              >
+                <option v-for="option in relationOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
               <label class="lag-editor" :class="{ disabled: !isDraftSelected(candidate.id) }">
                 <span>间隔</span>
                 <input
@@ -442,6 +467,16 @@ input:focus { border-color: #0f766e; outline: 2px solid #ccfbf1; }
   min-width: auto;
   accent-color: #0f766e;
 }
+
+.relation-select {
+  width: 132px;
+  min-width: 132px;
+  padding: 4px 5px;
+  color: #334155;
+  font-size: 11px;
+}
+
+.relation-select:disabled { opacity: 0.45; }
 
 .lag-editor {
   display: flex;

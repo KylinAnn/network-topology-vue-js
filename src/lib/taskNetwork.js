@@ -1,5 +1,13 @@
 import { DEMO_TASKS } from '@/data/demoTasks'
-import { calculateCpm, predecessorLinks, topologicallySortTasks } from '@/lib/cpm'
+import {
+  calculateCpm,
+  normalizeRelationType,
+  predecessorLinks,
+  relationUsesPredecessorStart,
+  relationUsesSuccessorFinish,
+  RELATION_TYPES,
+  topologicallySortTasks,
+} from '@/lib/cpm'
 import { PROJECT_START, dayToDate, diffDays } from '@/lib/schedule'
 
 function predecessorIdsOf(task) {
@@ -10,22 +18,41 @@ function lagFor(task, predecessorId) {
   return predecessorLinks(task).find((link) => link.taskId === predecessorId)?.lagDays ?? 0
 }
 
-function hasMultipleBranchEnds(preds) {
-  return new Set(preds.map((p) => p.endNode)).size >= 2
+function relationFor(task, predecessorId) {
+  return predecessorLinks(task).find((link) => link.taskId === predecessorId)?.relationType ?? 'FS'
+}
+
+function plannedConstraintStartDay(predecessor, successorTask) {
+  const relationType = relationFor(successorTask, predecessor.id)
+  const predecessorAnchorDay = relationUsesPredecessorStart(relationType)
+    ? predecessor.earlyStartDay
+    : predecessor.earlyFinishDay
+  const successorFinishOffset = relationUsesSuccessorFinish(relationType)
+    ? successorTask.durationDays
+    : 0
+  return predecessorAnchorDay + lagFor(successorTask, predecessor.id) - successorFinishOffset
+}
+
+function relationAnchorNode(predecessor, successorTask) {
+  return relationUsesPredecessorStart(relationFor(successorTask, predecessor.id))
+    ? (predecessor.startNode ?? predecessor.fromNode ?? 1)
+    : predecessor.endNode
 }
 
 /**
- * 多前置汇合点取“完成时间 + 本关系间隔”最晚的前置。
+ * 多前置汇合点取“关系约束所需的最晚释放时间”前置。
  * 计划驱动关系来自 CPM 结果，不再依赖人工填写的计划结束日期。
  */
 export function resolveMergeNodeFromPreds(preds, successorTask = null) {
   if (preds.length === 0) return 1
   let driving = preds[0]
   for (const predecessor of preds.slice(1)) {
-    const drivingRelease = driving.earlyFinishDay
-      + (successorTask ? lagFor(successorTask, driving.id) : 0)
-    const predecessorRelease = predecessor.earlyFinishDay
-      + (successorTask ? lagFor(successorTask, predecessor.id) : 0)
+    const drivingRelease = successorTask
+      ? plannedConstraintStartDay(driving, successorTask)
+      : driving.earlyFinishDay
+    const predecessorRelease = successorTask
+      ? plannedConstraintStartDay(predecessor, successorTask)
+      : predecessor.earlyFinishDay
     if (
       predecessorRelease > drivingRelease
       || (predecessorRelease === drivingRelease && predecessor.endNode > driving.endNode)
@@ -33,12 +60,12 @@ export function resolveMergeNodeFromPreds(preds, successorTask = null) {
       driving = predecessor
     }
   }
-  return driving.endNode
+  return successorTask ? relationAnchorNode(driving, successorTask) : driving.endNode
 }
 
 function drivingPredecessor(preds, successorTask) {
   const nodeId = resolveMergeNodeFromPreds(preds, successorTask)
-  return preds.find((task) => task.endNode === nodeId) ?? preds[0] ?? null
+  return preds.find((task) => relationAnchorNode(task, successorTask) === nodeId) ?? preds[0] ?? null
 }
 
 function compareByEarlyFinish(a, b) {
@@ -78,7 +105,7 @@ export function assignTaskEndNodes(tasks) {
         : resolveMergeNodeFromPreds(preds, current)
       const toNode = Math.max(nextEndNode, fromNode + 1)
       nextEndNode = toNode + 1
-      byId.set(current.id, { ...current, endNode: toNode })
+      byId.set(current.id, { ...current, startNode: fromNode, endNode: toNode })
       processed.add(current.id)
     }
   }
@@ -97,24 +124,37 @@ export function collectForkMergePairs(tasks) {
 
   for (const task of topologicallySortTasks(tasks)) {
     const preds = predecessorIdsOf(task).map((id) => byId.get(id)).filter(Boolean)
-    if (preds.length <= 1 || !hasMultipleBranchEnds(preds)) continue
+    if (
+      preds.length <= 1
+      || new Set(preds.map((pred) => relationAnchorNode(pred, task))).size < 2
+    ) continue
     const driver = drivingPredecessor(preds, task)
-    const mergeNode = driver.endNode
+    const mergeNode = relationAnchorNode(driver, task)
     for (const branch of preds) {
-      if (branch.endNode === mergeNode) continue
-      const key = `${branch.endNode}-${mergeNode}`
+      const branchNode = relationAnchorNode(branch, task)
+      if (branchNode === mergeNode) continue
+      const key = `${branchNode}-${mergeNode}`
       if (seen.has(key)) continue
       seen.add(key)
       const branchLagDays = lagFor(task, branch.id)
+      const relationType = relationFor(task, branch.id)
+      const branchAnchorDay = relationUsesPredecessorStart(relationType)
+        ? branch.earlyStartDay
+        : branch.earlyFinishDay
+      const successorTargetDay = relationUsesSuccessorFinish(relationType)
+        ? task.earlyFinishDay
+        : task.earlyStartDay
       pairs.push({
-        branchNode: branch.endNode,
+        branchNode,
         mergeNode,
         branchTaskId: branch.id,
         successorTaskId: task.id,
         branchLagDays,
+        branchPlannedAnchorDay: branchAnchorDay,
+        relationType,
         mergeLagDays: lagFor(task, driver.id),
         plannedFreeFloatDays: Math.max(
-          task.earlyStartDay - (branch.earlyFinishDay + branchLagDays),
+          successorTargetDay - (branchAnchorDay + branchLagDays),
           0,
         ),
       })
@@ -141,7 +181,7 @@ export function isStartTask(task) {
 }
 
 function defaultLinks(ids) {
-  return ids.map((taskId) => ({ taskId, lagDays: 0 }))
+  return ids.map((taskId) => ({ taskId, lagDays: 0, relationType: 'FS' }))
 }
 
 function applyDemoPredecessorDefaults(tasks) {
@@ -181,6 +221,7 @@ function normalizedLinks(task) {
     links.push({
       taskId,
       lagDays: Number.isFinite(rawLag) ? Math.max(0, Math.round(rawLag)) : 0,
+      relationType: normalizeRelationType(typeof item === 'string' ? 'FS' : item.relationType),
     })
   }
   return links
@@ -189,6 +230,7 @@ function normalizedLinks(task) {
 function stripDerivedFields(task) {
   const {
     endNode: _endNode,
+    startNode: _startNode,
     predecessorIds: _predecessorIds,
     plannedStart: _plannedStart,
     plannedEnd: _plannedEnd,
@@ -265,8 +307,9 @@ function realEdge(task, from, preds) {
     startLagDays: driver ? lagFor(task, driver.id) : 0,
     predecessorConstraints: preds.map((pred) => ({
       taskId: pred.id,
-      nodeId: pred.endNode,
+      nodeId: relationAnchorNode(pred, task),
       lagDays: lagFor(task, pred.id),
+      relationType: relationFor(task, pred.id),
     })),
     actualStart: task.actualStart,
     actualEnd: task.actualEnd,
@@ -335,13 +378,24 @@ export function validateTasks(tasks) {
       return `「${task.label}」填写实际结束前请先填写实际开始`
     }
     const seenPredecessors = new Set()
-    for (const link of predecessorLinks(task)) {
+    const rawLinks = Array.isArray(task.predecessors) ? task.predecessors : []
+    for (const rawLink of rawLinks) {
+      const link = typeof rawLink === 'string'
+        ? { taskId: rawLink, lagDays: 0, relationType: 'FS' }
+        : {
+            taskId: rawLink?.taskId,
+            lagDays: Number(rawLink?.lagDays),
+            relationType: rawLink?.relationType ?? 'FS',
+          }
       if (!ids.has(link.taskId)) return `「${task.label}」的前置任务无效`
       if (link.taskId === task.id) return `「${task.label}」不能依赖自身`
       if (seenPredecessors.has(link.taskId)) return `「${task.label}」的前置任务重复`
       seenPredecessors.add(link.taskId)
       if (!Number.isInteger(link.lagDays) || link.lagDays < 0) {
         return `「${task.label}」的前置间隔必须是大于或等于 0 的整数`
+      }
+      if (!RELATION_TYPES.includes(link.relationType)) {
+        return `「${task.label}」的前置关系类型无效`
       }
     }
   }

@@ -1,4 +1,5 @@
 import { computeFinalNodeId, computeNodeRowsFromWorks, } from '@/lib/diagramLayout';
+import { relationUsesPredecessorStart, relationUsesSuccessorFinish } from '@/lib/cpm';
 const MS_PER_DAY = 86400000;
 export const PROJECT_START = "2024-12-04";
 /** 数据日期：此日之前按实际，之后按传导预测 */
@@ -64,17 +65,29 @@ function computeWorkForecast(fromDay, plannedStartDay, plannedEndDay, asDay, aeD
     return { forecastStart, forecastEnd };
 }
 
-/** 每条 FS 关系独立计入间隔；没有新字段时兼容旧版单一 fromNode。 */
-function predecessorReleaseDay(work, nodeForecast) {
+/** 每条关系独立计入间隔；没有新字段时兼容旧版单一 fromNode。 */
+function predecessorReleaseDay(work, nodeForecast, forecastByTaskId = null) {
     if (Array.isArray(work.predecessorConstraints) && work.predecessorConstraints.length > 0) {
-        return Math.max(...work.predecessorConstraints.map((constraint) => (nodeForecast[constraint.nodeId] ?? 0) + (constraint.lagDays ?? 0)));
+        return Math.max(...work.predecessorConstraints.map((constraint) => {
+            const predecessor = forecastByTaskId?.get(constraint.taskId);
+            if (predecessor) {
+                const predecessorAnchorDay = relationUsesPredecessorStart(constraint.relationType)
+                    ? predecessor.forecastStartDay
+                    : predecessor.forecastEndDay;
+                const successorFinishOffset = relationUsesSuccessorFinish(constraint.relationType)
+                    ? work.duration
+                    : 0;
+                return predecessorAnchorDay + (constraint.lagDays ?? 0) - successorFinishOffset;
+            }
+            return (nodeForecast[constraint.nodeId] ?? 0) + (constraint.lagDays ?? 0);
+        }));
     }
     return nodeForecast[work.from] ?? 0;
 }
 
-function forecastForWork(work, nodeForecast, statusDate, projectStart) {
+function forecastForWork(work, nodeForecast, statusDate, projectStart, forecastByTaskId = null) {
     const T = dateToDay(statusDate, projectStart);
-    const releaseDay = predecessorReleaseDay(work, nodeForecast);
+    const releaseDay = predecessorReleaseDay(work, nodeForecast, forecastByTaskId);
     const plannedStartDay = dateToDay(work.plannedStart, projectStart);
     const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
     const asDay = work.actualStart ? dateToDay(work.actualStart, projectStart) : null;
@@ -85,7 +98,7 @@ function forecastForWork(work, nodeForecast, statusDate, projectStart) {
     };
 }
 
-function relationFloatForDummy(work, realByTaskId, nodeForecast, nodePlanned, statusDate, projectStart) {
+function relationFloatForDummy(work, realByTaskId, forecastByTaskId, nodeForecast, nodePlanned, statusDate, projectStart) {
     const plannedFreeFloat = work.plannedFreeFloatDays
         ?? computePairPlannedFreeFloat(work.from, work.to, nodePlanned);
     const successor = work.successorTaskId ? realByTaskId.get(work.successorTaskId) : null;
@@ -96,11 +109,18 @@ function relationFloatForDummy(work, realByTaskId, nodeForecast, nodePlanned, st
             branchAvailableDay: nodeForecast[work.from] ?? nodePlanned[work.from] ?? 0,
         };
     }
-    const branchAvailableDay = (nodeForecast[work.from] ?? nodePlanned[work.from] ?? 0)
-        + (work.branchLagDays ?? 0);
-    const successorForecast = forecastForWork(successor, nodeForecast, statusDate, projectStart);
+    const branch = work.branchTaskId ? realByTaskId.get(work.branchTaskId) : null;
+    const branchForecast = branch ? forecastByTaskId?.get(branch.taskId) : null;
+    const branchAnchorDay = branchForecast
+        ? (relationUsesPredecessorStart(work.relationType) ? branchForecast.forecastStartDay : branchForecast.forecastEndDay)
+        : (nodeForecast[work.from] ?? nodePlanned[work.from] ?? 0);
+    const branchAvailableDay = branchAnchorDay + (work.branchLagDays ?? 0);
+    const successorForecast = forecastForWork(successor, nodeForecast, statusDate, projectStart, forecastByTaskId);
+    const successorTargetDay = relationUsesSuccessorFinish(work.relationType)
+        ? successorForecast.forecastEnd
+        : successorForecast.forecastStart;
     return {
-        freeFloat: Math.max(successorForecast.forecastStart - branchAvailableDay, 0),
+        freeFloat: Math.max(successorTargetDay - branchAvailableDay, 0),
         plannedFreeFloat,
         branchAvailableDay,
     };
@@ -124,18 +144,23 @@ function propagateSchedule(works, statusDate, projectStart) {
     const maxRounds = Math.max(works.length, 8);
     for (let round = 0; round < maxRounds; round++) {
         let changed = false;
+        const forecastByTaskId = new Map();
         for (const work of realWorks) {
-            const fromDay = predecessorReleaseDay(work, nodeForecast);
+            const fromDay = predecessorReleaseDay(work, nodeForecast, forecastByTaskId);
             const plannedStartDay = dateToDay(work.plannedStart, projectStart);
             const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
             const asDay = work.actualStart ? dateToDay(work.actualStart, projectStart) : null;
             const aeDay = work.actualEnd ? dateToDay(work.actualEnd, projectStart) : null;
-            const { forecastEnd } = computeWorkForecast(fromDay, plannedStartDay, plannedEndDay, asDay, aeDay, T);
+            const { forecastStart, forecastEnd } = computeWorkForecast(fromDay, plannedStartDay, plannedEndDay, asDay, aeDay, T);
             const prevTo = nodeForecast[work.to] ?? 0;
             if (forecastEnd > prevTo) {
                 nodeForecast[work.to] = forecastEnd;
                 changed = true;
             }
+            forecastByTaskId.set(work.taskId, {
+                forecastStartDay: forecastStart,
+                forecastEndDay: forecastEnd,
+            });
             nodePlanned[work.to] = Math.max(nodePlanned[work.to] ?? 0, plannedEndDay);
         }
         /**
@@ -146,8 +171,9 @@ function propagateSchedule(works, statusDate, projectStart) {
             break;
     }
     const propagated = [];
+    const forecastByTaskId = new Map();
     for (const work of realWorks) {
-        const fromDay = predecessorReleaseDay(work, nodeForecast);
+        const fromDay = predecessorReleaseDay(work, nodeForecast, forecastByTaskId);
         const plannedStartDay = dateToDay(work.plannedStart, projectStart);
         const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
         const asDay = work.actualStart ? dateToDay(work.actualStart, projectStart) : null;
@@ -164,11 +190,15 @@ function propagateSchedule(works, statusDate, projectStart) {
             freeFloat: 0,
             plannedFreeFloat: 0,
         });
+        forecastByTaskId.set(work.taskId, {
+            forecastStartDay: forecastStart,
+            forecastEndDay: forecastEnd,
+        });
     }
     for (const work of dummyWorks) {
         const plannedStartDay = dateToDay(work.plannedStart, projectStart);
         const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
-        const { freeFloat, plannedFreeFloat, branchAvailableDay } = relationFloatForDummy(work, realByTaskId, nodeForecast, nodePlanned, statusDate, projectStart);
+        const { freeFloat, plannedFreeFloat, branchAvailableDay } = relationFloatForDummy(work, realByTaskId, forecastByTaskId, nodeForecast, nodePlanned, statusDate, projectStart);
         propagated.push({
             work,
             plannedStartDay,
@@ -223,9 +253,17 @@ function computeStartDeviationFromPredecessor(work, allWorks, projectStart, fork
         const byTaskId = new Map(allWorks.filter((item) => item.taskId).map((item) => [item.taskId, item]));
         for (const constraint of work.predecessorConstraints) {
             const predecessor = byTaskId.get(constraint.taskId);
-            if (!predecessor?.actualEnd)
+            if (!predecessor)
                 continue;
-            const releaseDay = dateToDay(predecessor.actualEnd, projectStart) + (constraint.lagDays ?? 0);
+            // FF/SF 只约束本工作完成，不能把本工作实际开工晚归因于前置关系。
+            if (relationUsesSuccessorFinish(constraint.relationType))
+                continue;
+            const predecessorDate = relationUsesPredecessorStart(constraint.relationType)
+                ? predecessor.actualStart
+                : predecessor.actualEnd;
+            if (!predecessorDate)
+                continue;
+            const releaseDay = dateToDay(predecessorDate, projectStart) + (constraint.lagDays ?? 0);
             predActualEnd = predActualEnd === null ? releaseDay : Math.max(predActualEnd, releaseDay);
         }
     }
@@ -377,7 +415,8 @@ export function computePairPlannedFreeFloat(branchNode, mergeNode, nodePlanned) 
     return Math.max(mergePlanned - branchPlanned, 0);
 }
 function dummyEdgeForPair(pair, nodePlanned, projectStart) {
-    const branchDay = (nodePlanned[pair.branchNode] ?? 0) + (pair.branchLagDays ?? 0);
+    const branchDay = (pair.branchPlannedAnchorDay ?? nodePlanned[pair.branchNode] ?? 0)
+        + (pair.branchLagDays ?? 0);
     const plannedFreeFloatDays = pair.plannedFreeFloatDays
         ?? computePairPlannedFreeFloat(pair.branchNode, pair.mergeNode, nodePlanned);
     return {
@@ -390,6 +429,7 @@ function dummyEdgeForPair(pair, nodePlanned, projectStart) {
         branchTaskId: pair.branchTaskId,
         successorTaskId: pair.successorTaskId,
         branchLagDays: pair.branchLagDays ?? 0,
+        relationType: pair.relationType ?? 'FS',
         plannedFreeFloatDays,
         plannedStart: dayToDate(branchDay, projectStart),
         plannedEnd: dayToDate(branchDay + plannedFreeFloatDays, projectStart),

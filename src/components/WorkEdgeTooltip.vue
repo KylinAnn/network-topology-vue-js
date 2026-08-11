@@ -89,6 +89,12 @@ const rows = computed(() => {
       color: props.work.totalFloatDays === 0 ? '#b91c1c' : '#0f766e',
     },
   ]
+  const relationTypes = [...new Set(
+    (props.work.predecessorConstraints ?? []).map((constraint) => constraint.relationType ?? 'FS'),
+  )]
+  if (relationTypes.length > 0) {
+    cpmRows.splice(2, 0, { label: '前置关系类型', value: relationTypes.join('/') })
+  }
   const forecastRange = formatForecastRange(props.work, props.projectStart)
   const forecastDiffers = forecastRange !== plannedRange
 

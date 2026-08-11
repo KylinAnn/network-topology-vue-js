@@ -1,16 +1,51 @@
 /**
  * 纯 CPM 计算内核。
  *
- * 输入只包含工期与 FS（完成→开始）前置关系；日期换算、实际进度和图形节点
+ * 输入包含工期与 FS/SS/FF/SF 前置关系；日期换算、实际进度和图形节点
  * 都不属于基准计划计算。这样计划日期是网络逻辑的结果，而不是另一套互相矛盾的输入。
  */
+
+export const RELATION_TYPES = ['FS', 'SS', 'FF', 'SF']
+
+export function normalizeRelationType(value) {
+  return RELATION_TYPES.includes(value) ? value : 'FS'
+}
+
+export function relationUsesPredecessorStart(relationType) {
+  return relationType === 'SS' || relationType === 'SF'
+}
+
+export function relationUsesSuccessorFinish(relationType) {
+  return relationType === 'FF' || relationType === 'SF'
+}
 
 export function predecessorLinks(task) {
   if (!Array.isArray(task.predecessors)) return []
   return task.predecessors.map((link) => ({
     taskId: link.taskId,
     lagDays: Number.isFinite(Number(link.lagDays)) ? Number(link.lagDays) : 0,
+    relationType: normalizeRelationType(link.relationType),
   }))
+}
+
+function forwardConstraintStartDay(predecessor, successorDurationDays, link) {
+  const predecessorAnchorDay = relationUsesPredecessorStart(link.relationType)
+    ? predecessor.earlyStartDay
+    : predecessor.earlyFinishDay
+  const successorFinishOffset = relationUsesSuccessorFinish(link.relationType)
+    ? successorDurationDays
+    : 0
+  return predecessorAnchorDay + link.lagDays - successorFinishOffset
+}
+
+function backwardPredecessorFinishBound(predecessorDurationDays, successor, link) {
+  const successorBoundDay = relationUsesSuccessorFinish(link.relationType)
+    ? successor.lateFinishDay
+    : successor.lateStartDay
+  const predecessorStartOffset = relationUsesPredecessorStart(link.relationType)
+    ? predecessorDurationDays
+    : 0
+  return successorBoundDay - link.lagDays + predecessorStartOffset
 }
 
 export function topologicallySortTasks(tasks) {
@@ -63,17 +98,17 @@ export function calculateCpm(tasks, options = {}) {
   const successorRelations = new Map(tasks.map((task) => [task.id, []]))
 
   for (const task of sortedTasks) {
+    const durationDays = Number(task.durationDays)
     const links = predecessorLinks(task)
     const earlyStartDay = links.length === 0
       ? 0
-      : Math.max(...links.map((link) => {
+      : Math.max(0, ...links.map((link) => {
           const predecessor = earlyById.get(link.taskId)
           if (!predecessor) {
             throw new Error(`任务「${task.label ?? task.id}」引用了不存在的前置任务`)
           }
-          return predecessor.earlyFinishDay + link.lagDays
+          return forwardConstraintStartDay(predecessor, durationDays, link)
         }))
-    const durationDays = Number(task.durationDays)
     const earlyFinishDay = earlyStartDay + durationDays
     earlyById.set(task.id, { earlyStartDay, earlyFinishDay })
 
@@ -81,6 +116,7 @@ export function calculateCpm(tasks, options = {}) {
       successorRelations.get(link.taskId)?.push({
         taskId: task.id,
         lagDays: link.lagDays,
+        relationType: link.relationType,
       })
     }
   }
@@ -98,9 +134,14 @@ export function calculateCpm(tasks, options = {}) {
     const successors = successorRelations.get(task.id) ?? []
     const lateFinishDay = successors.length === 0
       ? requiredFinishDay
-      : Math.min(...successors.map((relation) => {
+      : Math.min(requiredFinishDay, ...successors.map((relation) => {
           const successor = lateById.get(relation.taskId)
-          return successor.lateStartDay - relation.lagDays
+          const predecessor = byId.get(task.id)
+          return backwardPredecessorFinishBound(
+            Number(predecessor.durationDays),
+            successor,
+            relation,
+          )
         }))
     lateById.set(task.id, {
       lateFinishDay,
@@ -115,9 +156,15 @@ export function calculateCpm(tasks, options = {}) {
     const successors = successorRelations.get(task.id) ?? []
     const freeFloatDays = successors.length === 0
       ? requiredFinishDay - early.earlyFinishDay
-      : Math.min(...successors.map((relation) => {
+      : Math.min(requiredFinishDay - early.earlyFinishDay, ...successors.map((relation) => {
           const successorEarly = earlyById.get(relation.taskId)
-          return successorEarly.earlyStartDay - relation.lagDays - early.earlyFinishDay
+          const successorTargetDay = relationUsesSuccessorFinish(relation.relationType)
+            ? successorEarly.earlyFinishDay
+            : successorEarly.earlyStartDay
+          const predecessorAnchorDay = relationUsesPredecessorStart(relation.relationType)
+            ? early.earlyStartDay
+            : early.earlyFinishDay
+          return successorTargetDay - relation.lagDays - predecessorAnchorDay
         }))
     const totalFloatDays = late.lateStartDay - early.earlyStartDay
     scheduleById.set(task.id, {

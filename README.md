@@ -46,7 +46,7 @@ npm run preview
 
 ## 源数据模型
 
-`demoTasks.js` 和 localStorage 只保存计划的真正源数据：工期、FS 前置关系及每条关系的前置间隔。实际起止是执行状态，不是基准计划的输入。一条任务示例：
+`demoTasks.js` 和 localStorage 只保存计划的真正源数据：工期、前置关系及每条关系的间隔。实际起止是执行状态，不是基准计划的输入。一条任务示例：
 
 ```js
 {
@@ -54,30 +54,41 @@ npm run preview
   label: 'B区1F结构',
   durationDays: 15,
   predecessors: [
-    { taskId: 'B区基础结构及回填', lagDays: 2 },
+    { taskId: 'B区基础结构及回填', relationType: 'FS', lagDays: 2 },
   ],
   actualStart: '2025-06-19',
   actualEnd: '2025-07-04',
 }
 ```
 
-当前关系类型固定为 FS（前置完成 → 本工作开始）；`lagDays` 是前置完成到本工作开始之间的等待天数。计划日期和 CPM 结果均不可编辑：
+关系类型支持 FS、SS、FF、SF：
 
-- 正推：`ES = max(前置 EF + 关系间隔)`，`EF = ES + 工期`。
-- 反推：末端工作以正推完成日为反推锺点，计算 LS/LF。
+- `FS`：前置完成 → 本工作开始。
+- `SS`：前置开始 → 本工作开始。
+- `FF`：前置完成 → 本工作完成。
+- `SF`：前置开始 → 本工作完成。
+
+`lagDays` 是该条关系的间隔天数。四类关系的正推约束为：
+
+- FS：`S.ES ≥ P.EF + lag`
+- SS：`S.ES ≥ P.ES + lag`
+- FF：`S.EF ≥ P.EF + lag`
+- SF：`S.EF ≥ P.ES + lag`
+
+正推取所有前置约束的最大值，并按 `EF = ES + 工期` 计算理想结束。反推以项目正推完成日为锚点计算 LS/LF；计划日期和 CPM 结果均不可编辑。
 - 总时差：`TF = LS - ES`；`TF = 0` 的工作是基准关键工作。
-- `endNode`、计划起止日、最迟起止日和关键性都是派生字段，不应手写或持久化。
+- `startNode`/`endNode`、计划起止日、最迟起止日和关键性都是派生字段，不应手写或持久化。
 
 ## 扩展任务数据
 
 在 `demoTasks.js` 增加任务条目，或通过 UI「源数据」编辑。注意：
 
 1. `id` 唯一，`predecessors[].taskId` 引用已有 `id`。
-2. `durationDays` 为非负整数；`lagDays` 为非负整数。
-3. 不要手写 `plannedStart`/`plannedEnd`/`latestStart`/`latestEnd`/`endNode`；保存后会自动正推、反推并分配节点。
+2. `predecessors[].relationType` 取 `FS`/`SS`/`FF`/`SF`；`durationDays` 与 `lagDays` 为非负整数。
+3. 不要手写 `plannedStart`/`plannedEnd`/`latestStart`/`latestEnd`/`startNode`/`endNode`；保存后会自动正推、反推并分配节点。
 4. 多前置任务会自动生成汇合关系余量虚线（见 `collectForkMergePairs`）。
 
-旧版以 `plannedStart`/`plannedEnd` 和 `predecessorIds` 保存的 localStorage 数据会在首次加载时迁移：工期取旧日期差，旧前置关系的间隔默认为 0；旧日期不会被误当作新的关系间隔。
+旧版以 `plannedStart`/`plannedEnd` 和 `predecessorIds` 保存的 localStorage 数据会在首次加载时迁移：工期取旧日期差，旧前置关系默认为 FS 且间隔为 0；旧日期不会被误当作新的关系间隔。
 
 ## 维护说明
 
