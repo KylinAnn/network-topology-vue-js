@@ -39,7 +39,8 @@ const projectPickerOpen = ref(false)
 const projectQuery = ref('')
 const projectPickerRef = ref(null)
 const currentTime = ref(new Date())
-const DATA_STORAGE_KEY = 'network-topology-task-source-js'
+const DATA_STORAGE_KEY = 'network-topology-task-source-v2-js'
+const LEGACY_DATA_STORAGE_KEY = 'network-topology-task-source-js'
 const STATUS_DATE_STORAGE_KEY = 'network-topology-status-date-js'
 
 function loadStatusDate() {
@@ -65,12 +66,14 @@ function buildForkMergePairs(tasks) {
 function loadSavedTasks() {
   try {
     const raw = localStorage.getItem(DATA_STORAGE_KEY)
+      ?? localStorage.getItem(LEGACY_DATA_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed) && parsed.length > 0) {
         const tasks = sanitizeTasks(parsed)
         compileTasksToWorks(tasks)
         localStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(cloneTaskSources(tasks)))
+        localStorage.removeItem(LEGACY_DATA_STORAGE_KEY)
         return tasks
       }
     }
@@ -186,12 +189,12 @@ function handleStatusDateChange(event) {
 }
 
 function handleSaveData() {
-  const normalized = sanitizeTasks(cloneTaskSources(draftTasks.value))
-  const error = validateTasks(normalized)
+  const error = validateTasks(draftTasks.value)
   if (error) {
     saveError.value = error
     return
   }
+  const normalized = sanitizeTasks(cloneTaskSources(draftTasks.value))
   draftTasks.value = normalized
   savedWorks.value = buildWorksFromTasks(normalized)
   savedForkPairs.value = buildForkMergePairs(normalized)
@@ -204,6 +207,7 @@ function handleRestoreData() {
   savedWorks.value = buildWorksFromTasks(draftTasks.value)
   savedForkPairs.value = buildForkMergePairs(draftTasks.value)
   localStorage.removeItem(DATA_STORAGE_KEY)
+  localStorage.removeItem(LEGACY_DATA_STORAGE_KEY)
   saveError.value = ''
 }
 
@@ -274,9 +278,9 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="network-contract-meta" aria-label="合同信息">
-          <span><b>合同开工时间：</b><strong>{{ contractStart }}</strong></span>
-          <span><b>合同竣工时间：</b><strong>{{ contractEnd }}</strong></span>
-          <span><b>合同工期：</b><strong>{{ contractDays }}天</strong></span>
+          <span><b>理想开始：</b><strong>{{ contractStart }}</strong></span>
+          <span><b>理想完成：</b><strong>{{ contractEnd }}</strong></span>
+          <span><b>基准总工期：</b><strong>{{ contractDays }}天</strong></span>
         </div>
       </div>
 
@@ -340,6 +344,12 @@ onUnmounted(() => {
           <LegendItem color="#f59e0b" label="当前时间" status-line />
         </div>
         <div class="network-legend-controls">
+          <button
+            type="button"
+            class="zoom-reset source-toggle"
+            :class="{ active: showSourceData }"
+            @click="showSourceData = !showSourceData"
+          >{{ showSourceData ? '收起源数据' : '编辑源数据' }}</button>
           <div class="network-zoom" title="时间轴缩放" aria-label="时间轴缩放">
             <span class="zoom-label">时间</span>
             <button type="button" aria-label="缩小时间轴" @click="handleScaleDown">−</button>
@@ -361,6 +371,7 @@ onUnmounted(() => {
       v-if="showSourceData"
       :tasks="draftTasks"
       :save-error="saveError"
+      :project-start="PROJECT_START"
       @save="handleSaveData"
       @restore="handleRestoreData"
     />
@@ -1048,6 +1059,12 @@ onUnmounted(() => {
   color: #3d68f5;
   border-color: #cbd9ff;
   background: #eef3ff;
+}
+
+.source-toggle.active {
+  color: #115e59;
+  border-color: #99d5cd;
+  background: #ecfdf5;
 }
 
 @media (max-width: 1180px) {

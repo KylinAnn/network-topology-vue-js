@@ -76,13 +76,26 @@ const rows = computed(() => {
 
   const status = workStatus(props.work, props.statusDate, props.projectStart)
   const plannedRange = formatPlannedRange(props.work.plannedStart, props.work.plannedEnd)
+  const latestRange = formatPlannedRange(
+    props.work.latestStart ?? props.work.plannedStart,
+    props.work.latestEnd ?? props.work.plannedEnd,
+  )
+  const cpmRows = [
+    { label: '理想时间 ES/EF', value: plannedRange },
+    { label: '最迟时间 LS/LF', value: latestRange },
+    {
+      label: '总时差',
+      value: `${props.work.totalFloatDays ?? 0}d`,
+      color: props.work.totalFloatDays === 0 ? '#b91c1c' : '#0f766e',
+    },
+  ]
   const forecastRange = formatForecastRange(props.work, props.projectStart)
   const forecastDiffers = forecastRange !== plannedRange
 
   if (status === 'completed') {
     const actualRange = formatActualRange(props.work.actualStart, props.work.actualEnd)
     const list = [
-      { label: '计划时间', value: plannedRange },
+      ...cpmRows,
       { label: '实际时间', value: actualRange.text, color: actualRange.color },
     ]
     if (forecastDiffers) {
@@ -118,7 +131,7 @@ const rows = computed(() => {
   if (status === 'in_progress') {
     const actualRange = formatActualRange(props.work.actualStart, null)
     const list = [
-      { label: '计划时间', value: plannedRange },
+      ...cpmRows,
       { label: '实际时间', value: actualRange.text, color: actualRange.color },
       {
         label: '预测时间',
@@ -143,7 +156,7 @@ const rows = computed(() => {
   }
 
   const list = [
-    { label: '计划时间', value: plannedRange },
+    ...cpmRows,
     {
       label: '预测时间',
       value: forecastRange,

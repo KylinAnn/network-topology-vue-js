@@ -1,35 +1,37 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { diffDays } from '@/lib/schedule'
 import { isStartTask} from '@/lib/taskNetwork'
 
 const props = defineProps({
   tasks: { type: Array, required: true },
   saveError: { type: String, default: '' },
+  projectStart: { type: String, required: true },
 })
 
 const emit = defineEmits(['save', 'restore'])
 
 const modalTaskId = ref(null)
-const draftPredecessorIds = ref([])
+const draftPredecessors = ref([])
 
 const modalTask = computed(() =>
   props.tasks.find((t) => t.id === modalTaskId.value) ?? null,
 )
 
 function draftPredecessorLabel() {
-  if (draftPredecessorIds.value.length === 0) return '无前置'
-  const names = draftPredecessorIds.value
-    .map((id) => props.tasks.find((t) => t.id === id)?.label)
-    .filter((name) => !!name)
+  if (draftPredecessors.value.length === 0) return '无前置'
+  const names = draftPredecessors.value.map((link) => {
+    const name = props.tasks.find((task) => task.id === link.taskId)?.label ?? link.taskId
+    return link.lagDays > 0 ? `${name}（+${link.lagDays}天）` : name
+  })
   return names.join('、')
 }
 
 function predecessorLabel(task) {
-  if (isStartTask(task) || task.predecessorIds.length === 0) return '无前置'
-  const names = task.predecessorIds
-    .map((id) => props.tasks.find((t) => t.id === id)?.label)
-    .filter((name) => !!name)
+  if (isStartTask(task) || task.predecessors.length === 0) return '无前置'
+  const names = task.predecessors.map((link) => {
+    const name = props.tasks.find((candidate) => candidate.id === link.taskId)?.label ?? link.taskId
+    return link.lagDays > 0 ? `${name}（+${link.lagDays}天）` : name
+  })
   return names.join('、')
 }
 
@@ -38,42 +40,62 @@ function availablePredecessors(task) {
 }
 
 function isDraftSelected(predId) {
-  return draftPredecessorIds.value.includes(predId)
+  return draftPredecessors.value.some((link) => link.taskId === predId)
+}
+
+function draftLink(predId) {
+  return draftPredecessors.value.find((link) => link.taskId === predId) ?? null
 }
 
 function toggleDraftPredecessor(predId) {
-  const index = draftPredecessorIds.value.indexOf(predId)
+  const index = draftPredecessors.value.findIndex((link) => link.taskId === predId)
   if (index >= 0) {
-    draftPredecessorIds.value.splice(index, 1)
+    draftPredecessors.value.splice(index, 1)
   } else {
-    draftPredecessorIds.value.push(predId)
+    draftPredecessors.value.push({ taskId: predId, lagDays: 0 })
   }
 }
 
 function clearDraftPredecessors() {
-  draftPredecessorIds.value = []
+  draftPredecessors.value = []
+}
+
+function setDraftLag(predId, value) {
+  const link = draftLink(predId)
+  if (!link) return
+  const lag = Number(value)
+  link.lagDays = Number.isFinite(lag) ? Math.max(0, Math.round(lag)) : 0
 }
 
 function openModal(task) {
   modalTaskId.value = task.id
-  draftPredecessorIds.value = [...task.predecessorIds]
+  draftPredecessors.value = task.predecessors.map((link) => ({ ...link }))
 }
 
 function confirmModal() {
   const task = modalTask.value
   if (task) {
-    task.predecessorIds.splice(0, task.predecessorIds.length, ...draftPredecessorIds.value)
+    task.predecessors.splice(
+      0,
+      task.predecessors.length,
+      ...draftPredecessors.value.map((link) => ({ ...link })),
+    )
   }
   closeModal()
 }
 
 function closeModal() {
   modalTaskId.value = null
-  draftPredecessorIds.value = []
+  draftPredecessors.value = []
 }
 
 function emptyToNull(task, key) {
   if (!task[key]) task[key] = null
+}
+
+function normalizeDuration(task) {
+  const duration = Number(task.durationDays)
+  if (Number.isFinite(duration)) task.durationDays = Math.max(0, Math.round(duration))
 }
 </script>
 
@@ -83,7 +105,8 @@ function emptyToNull(task, key) {
       <div>
         <p class="eyebrow">SOURCE DATA</p>
         <h2>网络计划源数据</h2>
-        <p>任务清单固定；可多选前置任务，保存后自动生成节点编号、虚工作与关键路径。</p>
+        <p>只编辑工期、FS 前置关系及间隔；计划日期与时差由 CPM 正推/反推生成。</p>
+        <p class="baseline-note">项目基准开始：<strong>{{ projectStart }}</strong></p>
       </div>
       <div class="panel-actions">
         <button type="button" class="secondary" @click="emit('restore')">恢复示例</button>
@@ -98,10 +121,13 @@ function emptyToNull(task, key) {
         <thead>
           <tr>
             <th>工作</th>
-            <th>前置任务</th>
-            <th>计划开始</th>
-            <th>计划结束</th>
             <th>工期（天）</th>
+            <th>前置任务 / 间隔</th>
+            <th>理想开始（ES）</th>
+            <th>理想结束（EF）</th>
+            <th>最迟开始（LS）</th>
+            <th>最迟结束（LF）</th>
+            <th>总时差</th>
             <th>实际开始</th>
             <th>实际结束</th>
           </tr>
@@ -109,6 +135,17 @@ function emptyToNull(task, key) {
         <tbody>
           <tr v-for="task in tasks" :key="task.id">
             <td class="work-name">{{ task.label }}</td>
+            <td>
+              <input
+                v-model.number="task.durationDays"
+                class="source-number"
+                type="number"
+                min="0"
+                step="1"
+                aria-label="工期（天）"
+                @blur="normalizeDuration(task)"
+              />
+            </td>
             <td class="predecessor-cell">
               <template v-if="isStartTask(task)">
                 <span class="predecessor-fixed">无前置</span>
@@ -123,9 +160,13 @@ function emptyToNull(task, key) {
                 <span class="edit-hint">选择</span>
               </button>
             </td>
-            <td><input v-model="task.plannedStart" type="date" aria-label="计划开始" /></td>
-            <td><input v-model="task.plannedEnd" type="date" aria-label="计划结束" /></td>
-            <td class="duration">{{ diffDays(task.plannedStart, task.plannedEnd) }} 天</td>
+            <td class="derived-date">{{ task.plannedStart }}</td>
+            <td class="derived-date">{{ task.plannedEnd }}</td>
+            <td class="derived-date">{{ task.latestStart }}</td>
+            <td class="derived-date">{{ task.latestEnd }}</td>
+            <td class="float-cell" :class="{ critical: task.totalFloatDays === 0 }">
+              {{ task.totalFloatDays }} 天
+            </td>
             <td><input v-model="task.actualStart" type="date" aria-label="实际开始" @change="emptyToNull(task, 'actualStart')" /></td>
             <td><input v-model="task.actualEnd" type="date" aria-label="实际结束" @change="emptyToNull(task, 'actualEnd')" /></td>
           </tr>
@@ -145,7 +186,7 @@ function emptyToNull(task, key) {
             <div>
               <p class="modal-eyebrow">前置任务</p>
               <h3 :id="`pred-modal-${modalTask.id}`">{{ modalTask.label }}</h3>
-              <p class="modal-sub">可多选；不选则表示无前置（除项目起点任务外）。</p>
+              <p class="modal-sub">可多选；间隔指前置完成到本任务开始的等待天数。</p>
             </div>
             <button type="button" class="modal-close" aria-label="关闭" @click="closeModal">×</button>
           </header>
@@ -155,18 +196,33 @@ function emptyToNull(task, key) {
           </div>
 
           <div class="modal-list">
-            <label
+            <div
               v-for="candidate in availablePredecessors(modalTask)"
               :key="candidate.id"
               class="modal-option"
             >
-              <input
-                type="checkbox"
-                :checked="isDraftSelected(candidate.id)"
-                @change="toggleDraftPredecessor(candidate.id)"
-              />
-              <span>{{ candidate.label }}</span>
-            </label>
+              <label class="modal-option-main">
+                <input
+                  type="checkbox"
+                  :checked="isDraftSelected(candidate.id)"
+                  @change="toggleDraftPredecessor(candidate.id)"
+                />
+                <span>{{ candidate.label }}</span>
+              </label>
+              <label class="lag-editor" :class="{ disabled: !isDraftSelected(candidate.id) }">
+                <span>间隔</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  :disabled="!isDraftSelected(candidate.id)"
+                  :value="draftLink(candidate.id)?.lagDays ?? 0"
+                  :aria-label="`${candidate.label}前置间隔`"
+                  @input="setDraftLag(candidate.id, $event.target.value)"
+                />
+                <span>天</span>
+              </label>
+            </div>
           </div>
 
           <footer class="modal-footer">
@@ -219,13 +275,17 @@ h2 {
   font-size: 12px;
 }
 
+.panel-heading .baseline-note {
+  color: #0f766e;
+}
+
 .panel-actions { display: flex; gap: 8px; flex-shrink: 0; }
 button { border-radius: 6px; padding: 8px 12px; font-size: 12px; cursor: pointer; }
 .primary { border: 1px solid #0f766e; background: #0f766e; color: #fff; }
 .secondary { border: 1px solid #cbd5e1; background: #fff; color: #475569; }
 .save-error { margin: 0 0 12px; color: #b91c1c; font-size: 12px; }
 .table-wrap { overflow: auto; border: 1px solid #dbe3e8; border-radius: 8px; background: #fff; }
-table { border-collapse: collapse; min-width: 960px; width: 100%; font-size: 12px; }
+table { border-collapse: collapse; min-width: 1480px; width: 100%; font-size: 12px; }
 th { position: sticky; top: 0; background: #eaf1f3; color: #475569; font-size: 11px; font-weight: 700; text-align: left; }
 th, td { border-bottom: 1px solid #edf1f4; padding: 7px 8px; white-space: nowrap; }
 tr:last-child td { border-bottom: 0; }
@@ -233,8 +293,20 @@ tr:hover td { background: #f8fbfc; }
 input { width: 100%; min-width: 72px; border: 1px solid #d7e0e5; border-radius: 4px; background: #fff; color: #334155; padding: 5px 6px; font: inherit; }
 input:focus { border-color: #0f766e; outline: 2px solid #ccfbf1; }
 .work-name { min-width: 124px; color: #334155; font-weight: 600; }
-.predecessor-cell { min-width: 190px; }
+.source-number { min-width: 64px; width: 72px; text-align: right; }
+.predecessor-cell { min-width: 220px; }
 .predecessor-fixed { color: #94a3b8; font-size: 12px; }
+.derived-date {
+  color: #475569;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+}
+.float-cell {
+  color: #475569;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+}
+.float-cell.critical { color: #b91c1c; font-weight: 700; }
 .predecessor-trigger {
   display: flex;
   align-items: center;
@@ -262,8 +334,6 @@ input:focus { border-color: #0f766e; outline: 2px solid #ccfbf1; }
   font-size: 11px;
   font-weight: 600;
 }
-.duration { color: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-align: center; }
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -276,7 +346,7 @@ input:focus { border-color: #0f766e; outline: 2px solid #ccfbf1; }
 }
 
 .modal {
-  width: min(420px, 100%);
+  width: min(540px, 100%);
   max-height: min(72vh, 560px);
   display: flex;
   flex-direction: column;
@@ -347,22 +417,47 @@ input:focus { border-color: #0f766e; outline: 2px solid #ccfbf1; }
 .modal-option {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   border-radius: 8px;
   padding: 10px 8px;
   color: #334155;
   font-size: 13px;
-  cursor: pointer;
 }
 
 .modal-option:hover {
   background: #f8fafc;
 }
 
-.modal-option input {
+.modal-option-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  cursor: pointer;
+}
+
+.modal-option-main input {
   width: 16px;
   min-width: auto;
   accent-color: #0f766e;
+}
+
+.lag-editor {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.lag-editor.disabled { opacity: 0.45; }
+
+.lag-editor input {
+  width: 62px;
+  min-width: 62px;
+  padding: 4px 5px;
+  text-align: right;
 }
 
 .modal-footer {

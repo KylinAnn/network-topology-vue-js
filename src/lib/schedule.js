@@ -63,6 +63,48 @@ function computeWorkForecast(fromDay, plannedStartDay, plannedEndDay, asDay, aeD
     const forecastEnd = plannedEndDay + startSlip;
     return { forecastStart, forecastEnd };
 }
+
+/** 每条 FS 关系独立计入间隔；没有新字段时兼容旧版单一 fromNode。 */
+function predecessorReleaseDay(work, nodeForecast) {
+    if (Array.isArray(work.predecessorConstraints) && work.predecessorConstraints.length > 0) {
+        return Math.max(...work.predecessorConstraints.map((constraint) => (nodeForecast[constraint.nodeId] ?? 0) + (constraint.lagDays ?? 0)));
+    }
+    return nodeForecast[work.from] ?? 0;
+}
+
+function forecastForWork(work, nodeForecast, statusDate, projectStart) {
+    const T = dateToDay(statusDate, projectStart);
+    const releaseDay = predecessorReleaseDay(work, nodeForecast);
+    const plannedStartDay = dateToDay(work.plannedStart, projectStart);
+    const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
+    const asDay = work.actualStart ? dateToDay(work.actualStart, projectStart) : null;
+    const aeDay = work.actualEnd ? dateToDay(work.actualEnd, projectStart) : null;
+    return {
+        releaseDay,
+        ...computeWorkForecast(releaseDay, plannedStartDay, plannedEndDay, asDay, aeDay, T),
+    };
+}
+
+function relationFloatForDummy(work, realByTaskId, nodeForecast, nodePlanned, statusDate, projectStart) {
+    const plannedFreeFloat = work.plannedFreeFloatDays
+        ?? computePairPlannedFreeFloat(work.from, work.to, nodePlanned);
+    const successor = work.successorTaskId ? realByTaskId.get(work.successorTaskId) : null;
+    if (!successor) {
+        return {
+            freeFloat: computePairFreeFloat(work.from, work.to, nodeForecast, nodePlanned),
+            plannedFreeFloat,
+            branchAvailableDay: nodeForecast[work.from] ?? nodePlanned[work.from] ?? 0,
+        };
+    }
+    const branchAvailableDay = (nodeForecast[work.from] ?? nodePlanned[work.from] ?? 0)
+        + (work.branchLagDays ?? 0);
+    const successorForecast = forecastForWork(successor, nodeForecast, statusDate, projectStart);
+    return {
+        freeFloat: Math.max(successorForecast.forecastStart - branchAvailableDay, 0),
+        plannedFreeFloat,
+        branchAvailableDay,
+    };
+}
 /**
  * 正向传导：已完成/进行中工作的实际偏差，传递至后续节点；
  * 重新计算预测起止与自由时差（FF 可被压缩或延长）。
@@ -78,11 +120,12 @@ function propagateSchedule(works, statusDate, projectStart) {
     const dummyWorks = works
         .filter((w) => w.isDummy)
         .sort((a, b) => a.to - b.to || a.from - b.from);
+    const realByTaskId = new Map(realWorks.filter((w) => w.taskId).map((w) => [w.taskId, w]));
     const maxRounds = Math.max(works.length, 8);
     for (let round = 0; round < maxRounds; round++) {
         let changed = false;
         for (const work of realWorks) {
-            const fromDay = nodeForecast[work.from] ?? 0;
+            const fromDay = predecessorReleaseDay(work, nodeForecast);
             const plannedStartDay = dateToDay(work.plannedStart, projectStart);
             const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
             const asDay = work.actualStart ? dateToDay(work.actualStart, projectStart) : null;
@@ -95,24 +138,16 @@ function propagateSchedule(works, statusDate, projectStart) {
             }
             nodePlanned[work.to] = Math.max(nodePlanned[work.to] ?? 0, plannedEndDay);
         }
-        for (const work of dummyWorks) {
-            const branchForecast = nodeForecast[work.from]
-                ?? dateToDay(work.plannedStart, projectStart);
-            const freeFloat = computePairFreeFloat(work.from, work.to, nodeForecast, nodePlanned);
-            /** 短分支经 FF 虚线到达汇合事件的时刻 */
-            const branchAtMerge = branchForecast + freeFloat;
-            const prevMerge = nodeForecast[work.to] ?? 0;
-            if (branchAtMerge > prevMerge) {
-                nodeForecast[work.to] = branchAtMerge;
-                changed = true;
-            }
-        }
+        /**
+         * 虚线只展示关系余量，不再反过来修改任务时刻。
+         * 多前置传导已由 predecessorConstraints 逐条正向计算。
+         */
         if (!changed)
             break;
     }
     const propagated = [];
     for (const work of realWorks) {
-        const fromDay = nodeForecast[work.from] ?? 0;
+        const fromDay = predecessorReleaseDay(work, nodeForecast);
         const plannedStartDay = dateToDay(work.plannedStart, projectStart);
         const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
         const asDay = work.actualStart ? dateToDay(work.actualStart, projectStart) : null;
@@ -133,18 +168,15 @@ function propagateSchedule(works, statusDate, projectStart) {
     for (const work of dummyWorks) {
         const plannedStartDay = dateToDay(work.plannedStart, projectStart);
         const plannedEndDay = dateToDay(work.plannedEnd, projectStart);
-        const branchForecast = nodeForecast[work.from] ?? plannedStartDay;
-        const mergeForecast = nodeForecast[work.to] ?? plannedEndDay;
-        const freeFloat = computePairFreeFloat(work.from, work.to, nodeForecast, nodePlanned);
-        const plannedFreeFloat = computePairPlannedFreeFloat(work.from, work.to, nodePlanned);
+        const { freeFloat, plannedFreeFloat, branchAvailableDay } = relationFloatForDummy(work, realByTaskId, nodeForecast, nodePlanned, statusDate, projectStart);
         propagated.push({
             work,
             plannedStartDay,
             plannedEndDay,
-            forecastStartDay: branchForecast,
-            /** CPM 中虚工作时长为 0；FF 天数仅用于网图展示与汇合传导 */
-            forecastEndDay: mergeForecast,
-            predecessorEndDay: branchForecast,
+            forecastStartDay: branchAvailableDay,
+            /** CPM 中关系余量不是实体工期，只用于网图展示。 */
+            forecastEndDay: branchAvailableDay + freeFloat,
+            predecessorEndDay: branchAvailableDay,
             startGapDays: 0,
             freeFloat,
             plannedFreeFloat,
@@ -186,7 +218,20 @@ function computeStartDeviationFromPredecessor(work, allWorks, projectStart, fork
         return { startDeviationDays: 0, predActualEndDay: null };
     }
     const asDay = dateToDay(work.actualStart, projectStart);
-    const predActualEnd = getPredecessorActualEndDay(work.from, allWorks, projectStart, forkMergePairs);
+    let predActualEnd = null;
+    if (Array.isArray(work.predecessorConstraints) && work.predecessorConstraints.length > 0) {
+        const byTaskId = new Map(allWorks.filter((item) => item.taskId).map((item) => [item.taskId, item]));
+        for (const constraint of work.predecessorConstraints) {
+            const predecessor = byTaskId.get(constraint.taskId);
+            if (!predecessor?.actualEnd)
+                continue;
+            const releaseDay = dateToDay(predecessor.actualEnd, projectStart) + (constraint.lagDays ?? 0);
+            predActualEnd = predActualEnd === null ? releaseDay : Math.max(predActualEnd, releaseDay);
+        }
+    }
+    else {
+        predActualEnd = getPredecessorActualEndDay(work.from, allWorks, projectStart, forkMergePairs);
+    }
     if (predActualEnd == null) {
         return { startDeviationDays: 0, predActualEndDay: null };
     }
@@ -331,18 +376,23 @@ export function computePairPlannedFreeFloat(branchNode, mergeNode, nodePlanned) 
     const mergePlanned = nodePlanned[mergeNode] ?? 0;
     return Math.max(mergePlanned - branchPlanned, 0);
 }
-function dummyEdgeForPair(branchNode, mergeNode, nodePlanned, projectStart) {
-    const branchDay = nodePlanned[branchNode] ?? 0;
-    const mergeDay = nodePlanned[mergeNode] ?? 0;
+function dummyEdgeForPair(pair, nodePlanned, projectStart) {
+    const branchDay = (nodePlanned[pair.branchNode] ?? 0) + (pair.branchLagDays ?? 0);
+    const plannedFreeFloatDays = pair.plannedFreeFloatDays
+        ?? computePairPlannedFreeFloat(pair.branchNode, pair.mergeNode, nodePlanned);
     return {
-        from: branchNode,
-        to: mergeNode,
+        from: pair.branchNode,
+        to: pair.mergeNode,
         duration: 0,
         label: "",
         critical: false,
         isDummy: true,
+        branchTaskId: pair.branchTaskId,
+        successorTaskId: pair.successorTaskId,
+        branchLagDays: pair.branchLagDays ?? 0,
+        plannedFreeFloatDays,
         plannedStart: dayToDate(branchDay, projectStart),
-        plannedEnd: dayToDate(mergeDay, projectStart),
+        plannedEnd: dayToDate(branchDay + plannedFreeFloatDays, projectStart),
         actualStart: null,
         actualEnd: null,
     };
@@ -354,14 +404,12 @@ export function syncFreeFloatDummyWorks(worksWithDummies, pairs, nodeForecast, p
     const nodePlanned = computeNodePlannedDaysFromRealWorks(realWorks, projectStart);
     const edgeKey = (from, to) => `${from}-${to}`;
     const ffDummies = [];
-    for (const { branchNode, mergeNode } of pairs) {
+    for (const pair of pairs) {
+        const { branchNode, mergeNode } = pair;
         if (branchNode === mergeNode)
             continue;
-        const ff = computePairFreeFloat(branchNode, mergeNode, nodeForecast, nodePlanned);
-        const plannedFf = computePairPlannedFreeFloat(branchNode, mergeNode, nodePlanned);
-        if (ff <= 0 && plannedFf <= 0)
-            continue;
-        ffDummies.push(dummyEdgeForPair(branchNode, mergeNode, nodePlanned, projectStart));
+        /** 先保留候选关系；最终调度会过滤计划与预测余量均为 0 的虚线。 */
+        ffDummies.push(dummyEdgeForPair(pair, nodePlanned, projectStart));
     }
     const ffKeys = new Set(ffDummies.map((w) => edgeKey(w.from, w.to)));
     /** 保留与 FF 虚线不重复的其它虚线（兼容旧数据） */
@@ -373,6 +421,12 @@ export function syncFreeFloatDummyWorks(worksWithDummies, pairs, nodeForecast, p
  * 关键性是网络计算结果，不能作为可编辑的源数据。
  */
 export function deriveCriticalWorks(works) {
+    if (works.some((work) => !work.isDummy && Number.isFinite(work.totalFloatDays))) {
+        return works.map((work) => ({
+            ...work,
+            critical: !work.isDummy && work.totalFloatDays === 0,
+        }));
+    }
     const criticalDuration = (work) => work.isDummy ? 0 : diffDays(work.plannedStart, work.plannedEnd);
     const nodeIds = [...new Set(works.flatMap((work) => [work.from, work.to]))].sort((a, b) => a - b);
     const outgoing = new Map();

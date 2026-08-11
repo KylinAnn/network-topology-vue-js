@@ -28,7 +28,7 @@ const headerTitleY = computed(() => 15 * props.fontScale)
 const padX = computed(() => 10 * props.fontScale)
 
 const rows = computed(() => {
-  const list = [{ label: '计划时间', value: props.info.plannedDate }]
+  const list = [{ label: '理想时间（正推）', value: props.info.plannedDate }]
 
   if (props.info.forecastDate !== props.info.plannedDate) {
     list.push({
