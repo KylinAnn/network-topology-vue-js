@@ -39,6 +39,7 @@ npm run preview
 | `src/components/NetworkDiagram.vue` | 页面壳、工具栏、localStorage |
 | `src/components/DiagramSVG.vue` | SVG 网络图 |
 | `src/data/demoTasks.js` | 演示任务数据 |
+| `src/lib/cpm.js` | CPM 正推、反推与时差计算，详见 [`docs/CPM_ALGORITHM.md`](docs/CPM_ALGORITHM.md) |
 | `src/lib/taskNetwork.js` | 任务 → 双代号箭线 |
 | `src/lib/schedule.js` | 调度与关键路径 |
 | `src/lib/diagramLayout.js` | 节点行布局 |
