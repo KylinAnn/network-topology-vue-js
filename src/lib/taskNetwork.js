@@ -9,6 +9,7 @@ import {
   topologicallySortTasks,
 } from '@/lib/cpm'
 import { PROJECT_START, dayToDate, diffDays } from '@/lib/schedule'
+import { appendProjectCompletionPairs } from '@/lib/diagramTopology'
 
 function predecessorIdsOf(task) {
   return predecessorLinks(task).map((link) => link.taskId)
@@ -133,7 +134,7 @@ export function collectForkMergePairs(tasks) {
     for (const branch of preds) {
       const branchNode = relationAnchorNode(branch, task)
       if (branchNode === mergeNode) continue
-      const key = `${branchNode}-${mergeNode}`
+      const key = `${branchNode}-${mergeNode}-${task.id}`
       if (seen.has(key)) continue
       seen.add(key)
       const branchLagDays = lagFor(task, branch.id)
@@ -157,10 +158,11 @@ export function collectForkMergePairs(tasks) {
           successorTargetDay - (branchAnchorDay + branchLagDays),
           0,
         ),
+        alwaysVisible: true,
       })
     }
   }
-  return pairs
+  return appendProjectCompletionPairs(tasks, pairs)
 }
 
 function normalizedDuration(task) {

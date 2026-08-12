@@ -140,7 +140,8 @@ const edgeContexts = computed(() =>
     const pathY1 = Math.abs(yFrom - yTo) < 10 ? laneY : yFrom
     const pathY2 = yTo
     const isFF =
-      !!work.isDummy && (work.freeFloat > 0 || work.plannedFreeFloat > 0)
+      !!work.isDummy && !work.isCompletionLink && (work.freeFloat > 0 || work.plannedFreeFloat > 0)
+    const isStructural = !!work.isDummy && !isFF
     const mergeEventDay = nodeDisplayDays.value[work.from] ?? work.forecastStartDay
     const isLeadFF = !isFF && !work.isDummy && work.scheduleLeadFloatDays > 0 && work.startDeviationDays === 0
     const leadFloat = isLeadFF
@@ -156,6 +157,7 @@ const edgeContexts = computed(() =>
     const fromPos = nodePositions.value[work.from]
     const toPos = nodePositions.value[work.to]
     const ffPath = isFF && fromPos && toPos ? getFFPath(fromPos, toPos, r) : null
+    const structuralPath = isStructural && fromPos && toPos ? getFFPath(fromPos, toPos, r) : null
     const gapStartDay = work.actualStart
       ? dateToDay(work.actualStart, props.projectStart)
       : work.actualLine.startDay
@@ -186,17 +188,19 @@ const edgeContexts = computed(() =>
     const workPath = segmentPath(work.actualLine, pathY1, pathY2, r, props.pxPerDay)
     const hoverPaths = isFF
       ? (ffPath?.hoverD ?? '')
-      : [isLeadFF ? leadFloat.path : '', gapPath, workPath].filter(Boolean).join(' ')
+      : isStructural
+        ? (structuralPath?.hoverD ?? '')
+        : [isLeadFF ? leadFloat.path : '', gapPath, workPath].filter(Boolean).join(' ')
     const durDev = work.durationDeviationDays
     const durColor = durDev > 0 ? '#d97706' : durDev < 0 ? '#00897b' : baseColor
     const durX = isFF && ffPath ? ffPath.labelX : labelX
     const durY = isFF && ffPath ? ffPath.labelY : labelPos.below
     return {
-      y1: pathY1, y2: pathY2, isFF, isLeadFF,
+      y1: pathY1, y2: pathY2, isFF, isStructural, isLeadFF,
       leadFloatPath: leadFloat.path,
       leadFloatLabelX: leadFloat.labelX,
       leadFloatLabelY: leadFloat.labelY,
-      baseColor, labelPos, labelX, ffPath, gapPath, gapLabel,
+      baseColor, labelPos, labelX, ffPath, structuralPath, gapPath, gapLabel,
       gapLabelX: gapLabelPos.x, gapLabelY: gapLabelPos.y,
       hoverPaths, workPath, durColor, durX, durY,
     }
@@ -326,6 +330,17 @@ function parseNodeId(id) {
         <path v-if="edgeContexts[i].ffPath.wavyD" :d="edgeContexts[i].ffPath.wavyD" fill="none" stroke="#00897b" :stroke-width="hoveredEdgeKey === workEdgeKey(work) ? 2.5 : 1.5" :marker-end="edgeContexts[i].ffPath.connectorD ? undefined : 'url(#arrowGray)'" />
         <path v-if="edgeContexts[i].ffPath.connectorD" :d="edgeContexts[i].ffPath.connectorD" fill="none" stroke="#00897b" :stroke-width="hoveredEdgeKey === workEdgeKey(work) ? 2.5 : 1.5" stroke-linecap="round" marker-end="url(#arrowGray)" />
       </g>
+      <path
+        v-if="edgeContexts[i].isStructural && edgeContexts[i].structuralPath"
+        :d="edgeContexts[i].structuralPath.hoverD"
+        fill="none"
+        stroke="#64748b"
+        :stroke-width="hoveredEdgeKey === workEdgeKey(work) ? 2.2 : 1.3"
+        stroke-dasharray="5 4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        marker-end="url(#arrowGray)"
+      />
       <path
         v-if="edgeContexts[i].isLeadFF && edgeContexts[i].leadFloatPath"
         :d="edgeContexts[i].leadFloatPath"

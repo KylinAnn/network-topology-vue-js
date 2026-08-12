@@ -105,6 +105,19 @@ function relationFloatForDummy(work, realByTaskId, forecastByTaskId, nodeForecas
         ?? computePairPlannedFreeFloat(work.from, work.to, nodePlanned);
     const successor = work.successorTaskId ? realByTaskId.get(work.successorTaskId) : null;
     if (!successor) {
+        if (work.isCompletionLink) {
+            const branch = work.branchTaskId ? forecastByTaskId?.get(work.branchTaskId) : null;
+            const branchAvailableDay = branch?.forecastEndDay
+                ?? nodeForecast[work.from]
+                ?? nodePlanned[work.from]
+                ?? 0;
+            const targetDay = Math.max(work.mergePlannedAnchorDay ?? branchAvailableDay, branchAvailableDay);
+            return {
+                freeFloat: Math.max(targetDay - branchAvailableDay, 0),
+                plannedFreeFloat,
+                branchAvailableDay,
+            };
+        }
         return {
             freeFloat: computePairFreeFloat(work.from, work.to, nodeForecast, nodePlanned),
             plannedFreeFloat,
@@ -428,10 +441,13 @@ function dummyEdgeForPair(pair, nodePlanned, projectStart) {
         label: "",
         critical: false,
         isDummy: true,
+        alwaysVisible: !!pair.alwaysVisible || !!pair.isCompletionLink,
+        isCompletionLink: !!pair.isCompletionLink,
         branchTaskId: pair.branchTaskId,
         successorTaskId: pair.successorTaskId,
         branchLagDays: pair.branchLagDays ?? 0,
         relationType: pair.relationType ?? 'FS',
+        mergePlannedAnchorDay: pair.mergePlannedAnchorDay,
         plannedFreeFloatDays,
         plannedStart: dayToDate(branchDay, projectStart),
         plannedEnd: dayToDate(branchDay + plannedFreeFloatDays, projectStart),
@@ -444,7 +460,7 @@ export function syncFreeFloatDummyWorks(worksWithDummies, pairs, nodeForecast, p
     const realWorks = worksWithDummies.filter((w) => !w.isDummy);
     const existingDummies = worksWithDummies.filter((w) => w.isDummy);
     const nodePlanned = computeNodePlannedDaysFromRealWorks(realWorks, projectStart);
-    const edgeKey = (from, to) => `${from}-${to}`;
+    const edgeKey = (work) => `${work.from}-${work.to}-${work.branchTaskId ?? ''}-${work.successorTaskId ?? ''}`;
     const ffDummies = [];
     for (const pair of pairs) {
         const { branchNode, mergeNode } = pair;
@@ -453,9 +469,9 @@ export function syncFreeFloatDummyWorks(worksWithDummies, pairs, nodeForecast, p
         /** 先保留候选关系；最终调度会过滤计划与预测余量均为 0 的虚线。 */
         ffDummies.push(dummyEdgeForPair(pair, nodePlanned, projectStart));
     }
-    const ffKeys = new Set(ffDummies.map((w) => edgeKey(w.from, w.to)));
+    const ffKeys = new Set(ffDummies.map(edgeKey));
     /** 保留与 FF 虚线不重复的其它虚线（兼容旧数据） */
-    const structural = existingDummies.filter((w) => !ffKeys.has(edgeKey(w.from, w.to)));
+    const structural = existingDummies.filter((w) => !ffKeys.has(edgeKey(w)));
     return [...realWorks, ...structural, ...ffDummies];
 }
 /**
@@ -529,6 +545,11 @@ function completionNodeFromForecast(nodeForecast) {
     }
     return bestId;
 }
+function scheduleWorkKey(work) {
+    if (work.taskId)
+        return `task-${work.taskId}`;
+    return `dummy-${work.from}-${work.to}-${work.branchTaskId ?? ''}-${work.successorTaskId ?? ''}`;
+}
 /**
  * 从竣工节点回溯：实箭线 + 驱动汇合的 FF 虚线。
  */
@@ -569,12 +590,12 @@ function criticalKeysByDrivingBacktrack(propagated, nodeTimes, endNode, statusDa
         if (driving.forecastEndDay !== targetTime && !driving.work.isDummy) {
             const alt = preds.find((p) => p.forecastEndDay === targetTime);
             if (alt) {
-                criticalKeys.add(`${alt.work.from}-${alt.work.to}`);
+                criticalKeys.add(scheduleWorkKey(alt.work));
                 current = alt.work.from;
                 continue;
             }
         }
-        const key = `${driving.work.from}-${driving.work.to}`;
+        const key = scheduleWorkKey(driving.work);
         criticalKeys.add(key);
         current = driving.work.from;
     }
@@ -594,15 +615,14 @@ export function deriveForecastCriticalFromPropagated(propagated, nodeForecast, s
     const endNode = completionNodeFromForecast(nodeTimes);
     const criticalKeys = criticalKeysByDrivingBacktrack(propagated, nodeTimes, endNode, statusDate, projectStart);
     for (const pw of propagated) {
-        const key = `${pw.work.from}-${pw.work.to}`;
+        const key = scheduleWorkKey(pw.work);
         workCritical.set(key, criticalKeys.has(key));
     }
-    const nodeIds = [...new Set(propagated.flatMap((pw) => [pw.work.from, pw.work.to]))];
-    for (const nodeId of nodeIds) {
-        nodeCritical[nodeId] = [...criticalKeys].some((k) => {
-            const [from, to] = k.split("-").map(Number);
-            return from === nodeId || to === nodeId;
-        });
+    for (const pw of propagated) {
+        if (!criticalKeys.has(scheduleWorkKey(pw.work)))
+            continue;
+        nodeCritical[pw.work.from] = true;
+        nodeCritical[pw.work.to] = true;
     }
     return { workCritical, nodeCritical };
 }
@@ -613,8 +633,9 @@ export function buildDiagramSchedule(works, statusDate = STATUS_DATE, projectSta
         for (let round = 0; round < 6; round++) {
             const trial = propagateSchedule(allWorks, statusDate, projectStart);
             const synced = syncFreeFloatDummyWorks(allWorks, forkMergePairs, trial.nodeForecast, projectStart);
-            const prevKeys = allWorks.filter((w) => w.isDummy).map((w) => `${w.from}-${w.to}`).sort().join("|");
-            const nextKeys = synced.filter((w) => w.isDummy).map((w) => `${w.from}-${w.to}`).sort().join("|");
+            const dummyKey = (w) => `${w.from}-${w.to}-${w.branchTaskId ?? ''}-${w.successorTaskId ?? ''}`;
+            const prevKeys = allWorks.filter((w) => w.isDummy).map(dummyKey).sort().join("|");
+            const nextKeys = synced.filter((w) => w.isDummy).map(dummyKey).sort().join("|");
             allWorks = synced;
             if (prevKeys === nextKeys)
                 break;
@@ -623,18 +644,23 @@ export function buildDiagramSchedule(works, statusDate = STATUS_DATE, projectSta
     const { propagated, nodeForecast } = propagateSchedule(allWorks, statusDate, projectStart);
     const { workCritical, nodeCritical } = deriveForecastCriticalFromPropagated(propagated, nodeForecast, statusDate, projectStart);
     // 保持与原始 works 相同顺序，便于悬停索引稳定
-    const pwByKey = new Map(propagated.map((pw) => [`${pw.work.from}-${pw.work.to}`, pw]));
+    const pwByKey = new Map(propagated.map((pw) => [scheduleWorkKey(pw.work), pw]));
     const orderedPropagated = allWorks.flatMap((w) => {
-        const pw = pwByKey.get(`${w.from}-${w.to}`);
+        const pw = pwByKey.get(scheduleWorkKey(w));
         return pw ? [pw] : [];
     });
     let resolvedWorks = orderedPropagated.map((pw) => {
         const rw = resolvePropagatedWork(pw, allWorks, statusDate, projectStart, nodeForecast, forkMergePairs);
-        const key = `${rw.from}-${rw.to}`;
+        const key = scheduleWorkKey(rw);
         return { ...rw, critical: workCritical.get(key) ?? false };
     });
-    resolvedWorks = resolvedWorks.filter((w) => !w.isDummy || w.freeFloat > 0 || w.plannedFreeFloat > 0);
+    resolvedWorks = resolvedWorks.filter((w) => !w.isDummy || w.alwaysVisible || w.freeFloat > 0 || w.plannedFreeFloat > 0);
     const nodePlannedDays = computeNodePlannedDaysFromRealWorks(allWorks.filter((w) => !w.isDummy), projectStart);
+    for (const work of allWorks) {
+        if (!work.isCompletionLink)
+            continue;
+        nodePlannedDays[work.to] = Math.max(nodePlannedDays[work.to] ?? 0, work.mergePlannedAnchorDay ?? 0);
+    }
     /** 圆点时刻：任务终点 = 实/预测完成；汇合点可被 FF 抬高 */
     const nodeDisplayDays = { 1: 0 };
     for (const rw of resolvedWorks) {
@@ -651,7 +677,10 @@ export function buildDiagramSchedule(works, statusDate = STATUS_DATE, projectSta
     }
     const mergeNodes = new Set(forkMergePairs.map((p) => p.mergeNode));
     for (const mergeId of mergeNodes) {
-        nodeDisplayDays[mergeId] = Math.max(nodeDisplayDays[mergeId] ?? 0, nodeForecast[mergeId] ?? 0);
+        const pairTargetDay = Math.max(0, ...forkMergePairs
+            .filter((pair) => pair.mergeNode === mergeId)
+            .map((pair) => pair.mergePlannedAnchorDay ?? 0));
+        nodeDisplayDays[mergeId] = Math.max(nodeDisplayDays[mergeId] ?? 0, nodeForecast[mergeId] ?? 0, pairTargetDay);
     }
     for (const rw of resolvedWorks) {
         if (rw.isDummy)
@@ -663,7 +692,7 @@ export function buildDiagramSchedule(works, statusDate = STATUS_DATE, projectSta
             nodeDisplayDays[rw.to] = nodeForecast[rw.to] ?? rw.forecastEndDay;
         }
     }
-    const completionNodeIds = [1, ...new Set(allWorks.filter((w) => !w.isDummy && w.label).map((w) => w.to))].sort((a, b) => a - b);
+    const completionNodeIds = [1, ...new Set(allWorks.flatMap((w) => [w.from, w.to]))].sort((a, b) => a - b);
     for (const rw of resolvedWorks) {
         if (rw.isDummy)
             continue;

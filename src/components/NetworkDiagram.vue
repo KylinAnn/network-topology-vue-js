@@ -432,6 +432,7 @@ onUnmounted(() => {
           <LegendItem color="#c0392b" label="关键路径" thick />
           <LegendItem color="#2980b9" label="非关键" />
           <LegendItem color="#00897b" label="自由时差（波浪虚线）" wavy />
+          <LegendItem color="#64748b" label="逻辑关系 / 竣工汇合（虚线）" />
           <div class="duration-deviation-legend">
             <span class="deviation-positive">+2d</span>
             <span class="deviation-separator">/</span>
