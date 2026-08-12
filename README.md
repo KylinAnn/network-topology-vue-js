@@ -30,6 +30,20 @@ npm run build
 npm run preview
 ```
 
+## 导入 Microsoft Project XML
+
+点击页面右上角「导入 Project XML」，选择 Microsoft Project 导出的标准 XML 文件。导入器不依赖项目名称、任务名称或固定 WBS，换项目后会重新读取并计算：
+
+- 项目名称、项目开始、状态日期和项目工作周；
+- 非汇总工作、工期、WBS、实际起止和日期约束；
+- FS、SS、FF、SF 四类前置关系及正、负间隔；
+- 汇总任务关系，并展开到对应的叶子工作；
+- 固定日期的工作/休息例外，并用于正推、反推和日期显示。
+
+任务使用 XML `UID` 作为唯一标识，因此同名工作不会互相覆盖。导入后只把工期、关系、约束和实际状态作为源数据保存，理想起止、最迟起止、时差和节点号均重新计算。
+
+无法无损转换的内容不会静默忽略，页面会列出提示。目前任务级日历统一按项目日历计算；重复日历例外、经过时间间隔、手动计划和小数工作日会明确提示近似方式。
+
 ## 源码入口
 
 | 路径 | 说明 |
@@ -40,6 +54,8 @@ npm run preview
 | `src/components/DiagramSVG.vue` | SVG 网络图 |
 | `src/data/demoTasks.js` | 演示任务数据 |
 | `src/lib/cpm.js` | CPM 正推、反推与时差计算，详见 [`docs/CPM_ALGORITHM.md`](docs/CPM_ALGORITHM.md) |
+| `src/lib/projectXml.js` | Microsoft Project XML 通用解析与导入提示 |
+| `src/lib/calendar.js` | 项目工作周、固定例外日期与工作日换算 |
 | `src/lib/taskNetwork.js` | 任务 → 双代号箭线 |
 | `src/lib/schedule.js` | 调度与关键路径 |
 | `src/lib/diagramLayout.js` | 节点行布局 |
@@ -85,7 +101,7 @@ npm run preview
 在 `demoTasks.js` 增加任务条目，或通过 UI「源数据」编辑。注意：
 
 1. `id` 唯一，`predecessors[].taskId` 引用已有 `id`。
-2. `predecessors[].relationType` 取 `FS`/`SS`/`FF`/`SF`；`durationDays` 与 `lagDays` 为非负整数。
+2. `predecessors[].relationType` 取 `FS`/`SS`/`FF`/`SF`；`durationDays` 为非负整数，`lagDays` 为整数且可为负数。
 3. 不要手写 `plannedStart`/`plannedEnd`/`latestStart`/`latestEnd`/`startNode`/`endNode`；保存后会自动正推、反推并分配节点。
 4. 多前置任务会自动生成汇合关系余量虚线（见 `collectForkMergePairs`）。
 

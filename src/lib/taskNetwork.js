@@ -163,39 +163,6 @@ export function collectForkMergePairs(tasks) {
   return pairs
 }
 
-const FLOOR5_MERGE_PREDECESSOR_IDS = ['C区5F结构', 'B区5F结构']
-const MERGE_AFTER_FLOOR5_TASKS = new Set([
-  '室内装饰装修',
-  '安装工程',
-  '门窗栏杆',
-  '外墙施工',
-  '屋面工程',
-])
-const DEFAULT_PREDECESSOR_IDS = {
-  专项验收: ['室内装饰装修', '安装工程', '门窗栏杆', '外墙施工', '屋面工程'],
-}
-const NO_PREDECESSOR_TASKS = new Set(['前期准备'])
-
-export function isStartTask(task) {
-  return NO_PREDECESSOR_TASKS.has(task.label)
-}
-
-function defaultLinks(ids) {
-  return ids.map((taskId) => ({ taskId, lagDays: 0, relationType: 'FS' }))
-}
-
-function applyDemoPredecessorDefaults(tasks) {
-  return tasks.map((task) => {
-    if (isStartTask(task)) return { ...task, predecessors: [] }
-    if (MERGE_AFTER_FLOOR5_TASKS.has(task.label) && task.predecessors.length === 0) {
-      return { ...task, predecessors: defaultLinks(FLOOR5_MERGE_PREDECESSOR_IDS) }
-    }
-    const ids = DEFAULT_PREDECESSOR_IDS[task.label]
-    if (!ids || task.predecessors.length > 0) return task
-    return { ...task, predecessors: defaultLinks(ids) }
-  })
-}
-
 function normalizedDuration(task) {
   const explicit = Number(task.durationDays)
   if (Number.isFinite(explicit)) return Math.max(0, Math.round(explicit))
@@ -220,7 +187,7 @@ function normalizedLinks(task) {
     const rawLag = typeof item === 'string' ? 0 : Number(item.lagDays)
     links.push({
       taskId,
-      lagDays: Number.isFinite(rawLag) ? Math.max(0, Math.round(rawLag)) : 0,
+      lagDays: Number.isFinite(rawLag) ? Math.round(rawLag) : 0,
       relationType: normalizeRelationType(typeof item === 'string' ? 'FS' : item.relationType),
     })
   }
@@ -234,8 +201,10 @@ function stripDerivedFields(task) {
     predecessorIds: _predecessorIds,
     plannedStart: _plannedStart,
     plannedEnd: _plannedEnd,
+    plannedEndDisplay: _plannedEndDisplay,
     latestStart: _latestStart,
     latestEnd: _latestEnd,
+    latestEndDisplay: _latestEndDisplay,
     earlyStartDay: _earlyStartDay,
     earlyFinishDay: _earlyFinishDay,
     lateStartDay: _lateStartDay,
@@ -250,7 +219,7 @@ function stripDerivedFields(task) {
 
 /** 正推 ES/EF、反推 LS/LF，并把天数转换为只读日期结果。 */
 export function deriveTaskSchedule(tasks, projectStart = PROJECT_START) {
-  const { scheduleById, projectDurationDays } = calculateCpm(tasks)
+  const { scheduleById, projectDurationDays } = calculateCpm(tasks, { projectStart })
   return {
     projectDurationDays,
     tasks: tasks.map((task) => {
@@ -261,8 +230,14 @@ export function deriveTaskSchedule(tasks, projectStart = PROJECT_START) {
         ...schedule,
         plannedStart: dayToDate(schedule.earlyStartDay, projectStart),
         plannedEnd: dayToDate(schedule.earlyFinishDay, projectStart),
+        plannedEndDisplay: task.finishInclusive && task.durationDays > 0
+          ? dayToDate(schedule.earlyFinishDay, projectStart, 'previous')
+          : dayToDate(schedule.earlyFinishDay, projectStart),
         latestStart: dayToDate(schedule.lateStartDay, projectStart),
         latestEnd: dayToDate(schedule.lateFinishDay, projectStart),
+        latestEndDisplay: task.finishInclusive && task.durationDays > 0
+          ? dayToDate(schedule.lateFinishDay, projectStart, 'previous')
+          : dayToDate(schedule.lateFinishDay, projectStart),
       }
     }),
   }
@@ -274,19 +249,16 @@ export function sanitizeTasks(tasks, projectStart = PROJECT_START) {
   const normalized = tasks.map((task) => ({
     ...stripDerivedFields(task),
     durationDays: normalizedDuration(task),
-    predecessors: isStartTask(task)
-      ? []
-      : normalizedLinks(task).filter(
-          (link) => validIds.has(link.taskId) && link.taskId !== task.id,
-        ),
+    predecessors: normalizedLinks(task).filter(
+      (link) => validIds.has(link.taskId) && link.taskId !== task.id,
+    ),
   }))
-  const withDefaults = applyDemoPredecessorDefaults(normalized)
-  const scheduled = deriveTaskSchedule(withDefaults, projectStart).tasks
+  const scheduled = deriveTaskSchedule(normalized, projectStart).tasks
   return assignTaskEndNodes(scheduled)
 }
 
 export function extractInitialTasks() {
-  return sanitizeTasks(DEMO_TASKS)
+  return sanitizeTasks(DEMO_TASKS, PROJECT_START)
 }
 
 function realEdge(task, from, preds) {
@@ -300,10 +272,16 @@ function realEdge(task, from, preds) {
     critical: task.critical,
     plannedStart: task.plannedStart,
     plannedEnd: task.plannedEnd,
+    plannedEndDisplay: task.plannedEndDisplay ?? task.plannedEnd,
     latestStart: task.latestStart,
     latestEnd: task.latestEnd,
+    latestEndDisplay: task.latestEndDisplay ?? task.latestEnd,
     totalFloatDays: task.totalFloatDays,
     cpmFreeFloatDays: task.freeFloatDays,
+    constraintType: task.constraintType ?? 0,
+    constraintDate: task.constraintDate ?? null,
+    wbs: task.wbs ?? '',
+    outlineNumber: task.outlineNumber ?? '',
     startLagDays: driver ? lagFor(task, driver.id) : 0,
     predecessorConstraints: preds.map((pred) => ({
       taskId: pred.id,
@@ -353,13 +331,21 @@ export function cloneTaskSources(tasks) {
     label: task.label,
     durationDays: Number(task.durationDays),
     predecessors: predecessorLinks(task).map((link) => ({ ...link })),
+    constraintType: Number(task.constraintType) || 0,
+    constraintDate: task.constraintDate || null,
+    constraintFinishInclusive: !!task.constraintFinishInclusive,
+    finishInclusive: !!task.finishInclusive,
+    wbs: task.wbs || '',
+    outlineNumber: task.outlineNumber || '',
+    sourceStart: task.sourceStart || null,
+    sourceFinish: task.sourceFinish || null,
     actualStart: task.actualStart || null,
     actualEnd: task.actualEnd || null,
     annotations: task.annotations ? [...task.annotations] : [],
   }))
 }
 
-export function validateTasks(tasks) {
+export function validateTasks(tasks, projectStart = PROJECT_START) {
   const ids = new Set()
   for (const task of tasks) {
     if (!task.id || ids.has(task.id)) return '任务 ID 不能为空或重复'
@@ -391,8 +377,8 @@ export function validateTasks(tasks) {
       if (link.taskId === task.id) return `「${task.label}」不能依赖自身`
       if (seenPredecessors.has(link.taskId)) return `「${task.label}」的前置任务重复`
       seenPredecessors.add(link.taskId)
-      if (!Number.isInteger(link.lagDays) || link.lagDays < 0) {
-        return `「${task.label}」的前置间隔必须是大于或等于 0 的整数`
+      if (!Number.isInteger(link.lagDays)) {
+        return `「${task.label}」的前置间隔必须是整数`
       }
       if (!RELATION_TYPES.includes(link.relationType)) {
         return `「${task.label}」的前置关系类型无效`
@@ -401,7 +387,7 @@ export function validateTasks(tasks) {
   }
 
   try {
-    deriveTaskSchedule(tasks)
+    deriveTaskSchedule(tasks, projectStart)
   } catch (error) {
     return error instanceof Error ? error.message : '前置关系无效'
   }

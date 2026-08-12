@@ -35,7 +35,7 @@ const props = defineProps({
   pxPerDay: { type: Number, required: true },
   fontScale: { type: Number, default: DEFAULT_FONT_SCALE },
   statusDate: { type: String, default: STATUS_DATE },
-  projectStart: { type: String, default: PROJECT_START },
+  projectStart: { type: [String, Object], default: PROJECT_START },
 })
 
 const fs = (base) => scaledFontSize(base, props.fontScale)
@@ -45,7 +45,8 @@ const hoveredNode = ref(null)
 const selectedNode = ref(null)
 
 function workEdgeKey(work) {
-  return `${work.from}-${work.to}`
+  if (work.taskId) return `task-${work.taskId}`
+  return `dummy-${work.from}-${work.to}-${work.branchTaskId ?? ''}-${work.successorTaskId ?? ''}`
 }
 
 const r = NODE_R
@@ -306,7 +307,7 @@ function parseNodeId(id) {
 
     <g
       v-for="(work, i) in resolvedWorks"
-      :key="`edge-${work.from}-${work.to}`"
+      :key="`edge-${workEdgeKey(work)}`"
       style="cursor: pointer"
       @mouseenter="onEdgeEnter(work, $event)"
       @mouseleave="hoveredEdgeKey = null"

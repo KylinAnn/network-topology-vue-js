@@ -1,12 +1,11 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { isStartTask} from '@/lib/taskNetwork'
 import { RELATION_TYPES } from '@/lib/cpm'
 
 const props = defineProps({
   tasks: { type: Array, required: true },
   saveError: { type: String, default: '' },
-  projectStart: { type: String, required: true },
+  projectStart: { type: [String, Object], required: true },
 })
 
 const emit = defineEmits(['save', 'restore'])
@@ -29,17 +28,19 @@ function draftPredecessorLabel() {
   const names = draftPredecessors.value.map((link) => {
     const name = props.tasks.find((task) => task.id === link.taskId)?.label ?? link.taskId
     const relation = link.relationType ?? 'FS'
-    return `${name}（${relation}${link.lagDays > 0 ? ` +${link.lagDays}天` : ''}）`
+    const lag = link.lagDays > 0 ? ` +${link.lagDays}` : link.lagDays < 0 ? ` ${link.lagDays}` : ''
+    return `${name}（${relation}${lag}天）`
   })
   return names.join('、')
 }
 
 function predecessorLabel(task) {
-  if (isStartTask(task) || task.predecessors.length === 0) return '无前置'
+  if (task.predecessors.length === 0) return '无前置'
   const names = task.predecessors.map((link) => {
     const name = props.tasks.find((candidate) => candidate.id === link.taskId)?.label ?? link.taskId
     const relation = link.relationType ?? 'FS'
-    return `${name}（${relation}${link.lagDays > 0 ? ` +${link.lagDays}天` : ''}）`
+    const lag = link.lagDays > 0 ? ` +${link.lagDays}` : link.lagDays < 0 ? ` ${link.lagDays}` : ''
+    return `${name}（${relation}${lag}天）`
   })
   return names.join('、')
 }
@@ -73,7 +74,7 @@ function setDraftLag(predId, value) {
   const link = draftLink(predId)
   if (!link) return
   const lag = Number(value)
-  link.lagDays = Number.isFinite(lag) ? Math.max(0, Math.round(lag)) : 0
+  link.lagDays = Number.isFinite(lag) ? Math.round(lag) : 0
 }
 
 function setDraftRelation(predId, value) {
@@ -120,7 +121,7 @@ function normalizeDuration(task) {
         <p class="eyebrow">SOURCE DATA</p>
         <h2>网络计划源数据</h2>
         <p>只编辑工期、前置关系类型及间隔；计划日期与时差由 CPM 正推/反推生成。</p>
-        <p class="baseline-note">项目基准开始：<strong>{{ projectStart }}</strong></p>
+        <p class="baseline-note">项目基准开始：<strong>{{ typeof projectStart === 'string' ? projectStart : projectStart.date }}</strong></p>
       </div>
       <div class="panel-actions">
         <button type="button" class="secondary" @click="emit('restore')">恢复示例</button>
@@ -161,11 +162,7 @@ function normalizeDuration(task) {
               />
             </td>
             <td class="predecessor-cell">
-              <template v-if="isStartTask(task)">
-                <span class="predecessor-fixed">无前置</span>
-              </template>
               <button
-                v-else
                 type="button"
                 class="predecessor-trigger"
                 @click="openModal(task)"
@@ -175,9 +172,9 @@ function normalizeDuration(task) {
               </button>
             </td>
             <td class="derived-date">{{ task.plannedStart }}</td>
-            <td class="derived-date">{{ task.plannedEnd }}</td>
+            <td class="derived-date">{{ task.plannedEndDisplay ?? task.plannedEnd }}</td>
             <td class="derived-date">{{ task.latestStart }}</td>
-            <td class="derived-date">{{ task.latestEnd }}</td>
+            <td class="derived-date">{{ task.latestEndDisplay ?? task.latestEnd }}</td>
             <td class="float-cell" :class="{ critical: task.totalFloatDays === 0 }">
               {{ task.totalFloatDays }} 天
             </td>
@@ -238,7 +235,7 @@ function normalizeDuration(task) {
                 <span>间隔</span>
                 <input
                   type="number"
-                  min="0"
+                  min="-9999"
                   step="1"
                   :disabled="!isDraftSelected(candidate.id)"
                   :value="draftLink(candidate.id)?.lagDays ?? 0"

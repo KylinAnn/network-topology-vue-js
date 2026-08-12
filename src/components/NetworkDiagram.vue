@@ -3,9 +3,10 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import DiagramSVG from './DiagramSVG.vue'
 import LegendItem from './LegendItem.vue'
 import ScheduleDataPanel from './ScheduleDataPanel.vue'
+import { parseMicrosoftProjectXml } from '@/lib/projectXml'
 import {
   buildDiagramSchedule,
-  diffDays,
+  dateToDay,
   getProjectSummary,
   PROJECT_START,
   STATUS_DATE} from '@/lib/schedule'
@@ -40,6 +41,7 @@ const projectQuery = ref('')
 const projectPickerRef = ref(null)
 const currentTime = ref(new Date())
 const DATA_STORAGE_KEY = 'network-topology-task-source-v2-js'
+const PROJECT_STORAGE_KEY = 'network-topology-project-context-v1-js'
 const LEGACY_DATA_STORAGE_KEY = 'network-topology-task-source-js'
 const STATUS_DATE_STORAGE_KEY = 'network-topology-status-date-js'
 
@@ -53,7 +55,35 @@ function loadStatusDate() {
   return STATUS_DATE
 }
 
-const statusDate = ref(loadStatusDate())
+function loadProjectContext() {
+  try {
+    const raw = localStorage.getItem(PROJECT_STORAGE_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch {
+    /* use demo */
+  }
+  return {
+    name: PROJECT_OPTIONS[0].name,
+    projectStart: PROJECT_START,
+    statusDate: loadStatusDate(),
+    sourceFinish: null,
+    calendarName: '连续日历',
+    warnings: [],
+  }
+}
+
+const projectContext = ref(loadProjectContext())
+const projectStart = computed(() => projectContext.value.projectStart ?? PROJECT_START)
+const scheduleCalendar = computed(() => ({
+  date: projectStart.value,
+  workingWeekDays: projectContext.value.workingWeekDays ?? [],
+  nonWorkingDates: projectContext.value.nonWorkingDates ?? [],
+  workingDates: projectContext.value.workingDates ?? [],
+}))
+const statusDate = ref(projectContext.value.statusDate ?? loadStatusDate())
+const importInput = ref(null)
+const importError = ref('')
+const importWarnings = ref(projectContext.value.warnings ?? [])
 
 function buildWorksFromTasks(tasks) {
   return compileTasksToWorks(tasks)
@@ -70,7 +100,7 @@ function loadSavedTasks() {
     if (raw) {
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const tasks = sanitizeTasks(parsed)
+        const tasks = sanitizeTasks(parsed, scheduleCalendar.value)
         compileTasksToWorks(tasks)
         localStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(cloneTaskSources(tasks)))
         localStorage.removeItem(LEGACY_DATA_STORAGE_KEY)
@@ -83,29 +113,36 @@ function loadSavedTasks() {
   return cloneTasks(extractInitialTasks())
 }
 
+projectName.value = projectContext.value.name ?? PROJECT_OPTIONS[0].name
 const draftTasks = ref(loadSavedTasks())
 const savedWorks = ref(buildWorksFromTasks(draftTasks.value))
 const savedForkPairs = ref(buildForkMergePairs(draftTasks.value))
 const showSourceData = ref(false)
 const saveError = ref('')
 const summary = computed(() =>
-  getProjectSummary(savedWorks.value, statusDate.value, PROJECT_START, savedForkPairs.value),
+  getProjectSummary(savedWorks.value, statusDate.value, scheduleCalendar.value, savedForkPairs.value),
 )
 
 const realWorks = computed(() => savedWorks.value.filter((work) => !work.isDummy))
 const contractStart = computed(() => realWorks.value.reduce(
   (earliest, work) => work.plannedStart < earliest ? work.plannedStart : earliest,
-  realWorks.value[0]?.plannedStart ?? PROJECT_START,
+  realWorks.value[0]?.plannedStart ?? projectStart.value,
 ))
 const contractEnd = computed(() => realWorks.value.reduce(
-  (latest, work) => work.plannedEnd > latest ? work.plannedEnd : latest,
-  realWorks.value[0]?.plannedEnd ?? PROJECT_START,
+  (latest, work) => (work.plannedEndDisplay ?? work.plannedEnd) > latest ? (work.plannedEndDisplay ?? work.plannedEnd) : latest,
+  realWorks.value[0]?.plannedEndDisplay ?? realWorks.value[0]?.plannedEnd ?? projectStart.value,
 ))
-const contractDays = computed(() => diffDays(contractStart.value, contractEnd.value))
+const contractDays = computed(() => {
+  const startDay = dateToDay(contractStart.value, scheduleCalendar.value)
+  return realWorks.value.reduce(
+    (latest, work) => Math.max(latest, dateToDay(work.plannedEnd, scheduleCalendar.value) - startDay),
+    0,
+  )
+})
 const diagramSchedule = computed(() => buildDiagramSchedule(
   savedWorks.value,
   statusDate.value,
-  PROJECT_START,
+  scheduleCalendar.value,
   savedForkPairs.value,
 ))
 const completedWorks = computed(() => realWorks.value.filter((work) => work.actualEnd != null).length)
@@ -177,7 +214,7 @@ function handleFontDown() {
 function handleReset() {
   timeScale.value = 4.67
   fontScale.value = DEFAULT_FONT_SCALE
-  statusDate.value = STATUS_DATE
+  statusDate.value = projectContext.value.statusDate ?? STATUS_DATE
   localStorage.removeItem(STATUS_DATE_STORAGE_KEY)
 }
 
@@ -186,15 +223,17 @@ function handleStatusDateChange(event) {
   if (!value) return
   statusDate.value = value
   localStorage.setItem(STATUS_DATE_STORAGE_KEY, value)
+  projectContext.value = { ...projectContext.value, statusDate: value }
+  localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(projectContext.value))
 }
 
 function handleSaveData() {
-  const error = validateTasks(draftTasks.value)
+  const error = validateTasks(draftTasks.value, scheduleCalendar.value)
   if (error) {
     saveError.value = error
     return
   }
-  const normalized = sanitizeTasks(cloneTaskSources(draftTasks.value))
+  const normalized = sanitizeTasks(cloneTaskSources(draftTasks.value), scheduleCalendar.value)
   draftTasks.value = normalized
   savedWorks.value = buildWorksFromTasks(normalized)
   savedForkPairs.value = buildForkMergePairs(normalized)
@@ -208,7 +247,56 @@ function handleRestoreData() {
   savedForkPairs.value = buildForkMergePairs(draftTasks.value)
   localStorage.removeItem(DATA_STORAGE_KEY)
   localStorage.removeItem(LEGACY_DATA_STORAGE_KEY)
+  localStorage.removeItem(PROJECT_STORAGE_KEY)
+  projectContext.value = {
+    name: PROJECT_OPTIONS[0].name,
+    projectStart: PROJECT_START,
+    statusDate: STATUS_DATE,
+    sourceFinish: null,
+    calendarName: '连续日历',
+    warnings: [],
+  }
+  projectName.value = projectContext.value.name
+  statusDate.value = STATUS_DATE
+  importWarnings.value = []
+  importError.value = ''
   saveError.value = ''
+}
+
+function openProjectXmlPicker() {
+  importInput.value?.click()
+}
+
+async function handleProjectXmlImport(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  importError.value = ''
+  try {
+    const parsed = parseMicrosoftProjectXml(await file.text(), file.name)
+    const importedCalendar = {
+      date: parsed.project.projectStart,
+      workingWeekDays: parsed.project.workingWeekDays ?? [],
+      nonWorkingDates: parsed.project.nonWorkingDates ?? [],
+      workingDates: parsed.project.workingDates ?? [],
+    }
+    const normalized = sanitizeTasks(parsed.tasks, importedCalendar)
+    const error = validateTasks(normalized, importedCalendar)
+    if (error) throw new Error(error)
+    compileTasksToWorks(normalized)
+    projectContext.value = { ...parsed.project, warnings: parsed.warnings }
+    projectName.value = parsed.project.name
+    statusDate.value = parsed.project.statusDate
+    draftTasks.value = normalized
+    savedWorks.value = buildWorksFromTasks(normalized)
+    savedForkPairs.value = buildForkMergePairs(normalized)
+    importWarnings.value = parsed.warnings
+    localStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(cloneTaskSources(normalized)))
+    localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(projectContext.value))
+    localStorage.setItem(STATUS_DATE_STORAGE_KEY, statusDate.value)
+  } catch (error) {
+    importError.value = error instanceof Error ? error.message : '导入 XML 失败'
+  }
 }
 
 onMounted(() => {
@@ -285,6 +373,8 @@ onUnmounted(() => {
       </div>
 
       <div class="network-topbar-actions">
+        <input ref="importInput" class="project-file-input" type="file" accept=".xml,text/xml,application/xml" @change="handleProjectXmlImport" />
+        <button type="button" class="network-import-button" @click="openProjectXmlPicker">导入 Project XML</button>
         <button type="button" class="network-refresh-button" title="刷新" aria-label="刷新页面" @click="handleRefresh">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0-14.7-4.7L3 9m0 0V4m0 5h5M4 13a8.1 8.1 0 0 0 14.7 4.7L21 15m0 0v5m0-5h-5" /></svg>
           <span>刷新</span>
@@ -295,6 +385,12 @@ onUnmounted(() => {
         </time>
       </div>
     </header>
+
+    <p v-if="importError" class="network-import-message is-error">{{ importError }}</p>
+    <details v-if="importWarnings.length" class="network-import-message">
+      <summary>导入完成，{{ importWarnings.length }} 条提示</summary>
+      <ul><li v-for="warning in importWarnings" :key="warning">{{ warning }}</li></ul>
+    </details>
 
     <section class="network-summary-grid" aria-label="项目网络图摘要">
       <article class="network-summary-card tone-primary">
@@ -326,6 +422,7 @@ onUnmounted(() => {
             :px-per-day="timeScale"
             :font-scale="fontScale"
             :status-date="statusDate"
+            :project-start="scheduleCalendar"
           />
         </div>
       </div>
@@ -371,7 +468,7 @@ onUnmounted(() => {
       v-if="showSourceData"
       :tasks="draftTasks"
       :save-error="saveError"
-      :project-start="PROJECT_START"
+      :project-start="scheduleCalendar"
       @save="handleSaveData"
       @restore="handleRestoreData"
     />
@@ -447,6 +544,46 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+
+.project-file-input {
+  display: none;
+}
+
+.network-import-button {
+  border: 1px solid #8ca6f4;
+  border-radius: 7px;
+  background: #eef3ff;
+  color: #3451a4;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 8px 11px;
+}
+
+.network-import-message {
+  margin: -6px 0 12px;
+  border: 1px solid #f0d58a;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #854d0e;
+  font-size: 12px;
+  padding: 8px 12px;
+}
+
+.network-import-message.is-error {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.network-import-message summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.network-import-message ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
 }
 
 .project-picker {

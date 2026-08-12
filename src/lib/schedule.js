@@ -1,10 +1,12 @@
 import { computeFinalNodeId, computeNodeRowsFromWorks, } from '@/lib/diagramLayout';
 import { relationUsesPredecessorStart, relationUsesSuccessorFinish } from '@/lib/cpm';
+import { calendarDateToDay, calendarDayToDate, scheduleStartDate } from '@/lib/calendar';
 const MS_PER_DAY = 86400000;
 export const PROJECT_START = "2024-12-04";
 /** 数据日期：此日之前按实际，之后按传导预测 */
 export const STATUS_DATE = "2025-08-17";
 export function parseDate(s) {
+    s = scheduleStartDate(s);
     const [y, m, d] = s.split("-").map(Number);
     return new Date(y, m - 1, d);
 }
@@ -23,10 +25,10 @@ export function diffDays(a, b) {
     return Math.round((parseDate(b).getTime() - parseDate(a).getTime()) / MS_PER_DAY);
 }
 export function dateToDay(date, projectStart = PROJECT_START) {
-    return diffDays(projectStart, date);
+    return calendarDateToDay(date, projectStart);
 }
-export function dayToDate(day, projectStart = PROJECT_START) {
-    return addDays(projectStart, day);
+export function dayToDate(day, projectStart = PROJECT_START, boundary = "start") {
+    return calendarDayToDate(day, projectStart, boundary);
 }
 /**
  * 预测单项工作的起止时刻。
@@ -984,7 +986,7 @@ export function generateTimelineMarkers(projectStart, totalDays, pxPerDay) {
     const days = [];
     const interval = getDayTickInterval(pxPerDay);
     const start = parseDate(projectStart);
-    const end = parseDate(addDays(projectStart, totalDays));
+    const end = parseDate(dayToDate(totalDays, projectStart));
     const cur = new Date(start.getFullYear(), start.getMonth(), 1);
     while (cur <= end) {
         const day = dateToDay(formatDate(cur), projectStart);
@@ -998,7 +1000,7 @@ export function generateTimelineMarkers(projectStart, totalDays, pxPerDay) {
         cur.setMonth(cur.getMonth() + 1);
     }
     for (let d = 0; d <= totalDays; d += interval) {
-        const date = parseDate(addDays(projectStart, d));
+        const date = parseDate(dayToDate(d, projectStart));
         const label = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
         days.push({ day: d, label, kind: "day" });
     }
@@ -1018,6 +1020,6 @@ export function dayToX(day, pxPerDay, padding = 80) {
 export function getProjectSummary(works, statusDate = STATUS_DATE, projectStart = PROJECT_START, forkMergePairs = []) {
     const { resolvedWorks, nodeDisplayDays, nodePlannedDays } = buildDiagramSchedule(works, statusDate, projectStart, forkMergePairs);
     const totalDays = computeProjectSpan(nodeDisplayDays, resolvedWorks, nodePlannedDays);
-    const endDate = addDays(projectStart, totalDays);
+    const endDate = dayToDate(totalDays, projectStart);
     return { projectStart, endDate, totalDays, statusDate };
 }

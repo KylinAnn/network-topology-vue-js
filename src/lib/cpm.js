@@ -1,3 +1,5 @@
+import { calendarDateToDay } from './calendar.js'
+
 /**
  * 纯 CPM 计算内核。
  *
@@ -26,6 +28,33 @@ export function predecessorLinks(task) {
     lagDays: Number.isFinite(Number(link.lagDays)) ? Number(link.lagDays) : 0,
     relationType: normalizeRelationType(link.relationType),
   }))
+}
+
+function dateToRelativeDay(date, projectStart) {
+  if (!date || !projectStart) return null
+  try {
+    return calendarDateToDay(date, projectStart)
+  } catch {
+    return null
+  }
+}
+
+function taskConstraintBounds(task, durationDays, projectStart) {
+  const type = Number(task.constraintType)
+  const rawConstraintDay = dateToRelativeDay(task.constraintDate, projectStart)
+  const constraintDay = rawConstraintDay == null
+    ? null
+    : rawConstraintDay + (task.constraintFinishInclusive && [3, 6, 7].includes(type) ? 1 : 0)
+  if (!Number.isFinite(type) || constraintDay == null) {
+    return { lowerStartDay: 0, upperStartDay: Infinity }
+  }
+  if (type === 4) return { lowerStartDay: constraintDay, upperStartDay: Infinity }
+  if (type === 5) return { lowerStartDay: 0, upperStartDay: constraintDay }
+  if (type === 6) return { lowerStartDay: constraintDay - durationDays, upperStartDay: Infinity }
+  if (type === 7) return { lowerStartDay: 0, upperStartDay: constraintDay - durationDays }
+  if (type === 2) return { lowerStartDay: constraintDay, upperStartDay: constraintDay }
+  if (type === 3) return { lowerStartDay: constraintDay - durationDays, upperStartDay: constraintDay - durationDays }
+  return { lowerStartDay: 0, upperStartDay: Infinity }
 }
 
 function forwardConstraintStartDay(predecessor, successorDurationDays, link) {
@@ -100,15 +129,16 @@ export function calculateCpm(tasks, options = {}) {
   for (const task of sortedTasks) {
     const durationDays = Number(task.durationDays)
     const links = predecessorLinks(task)
+    const constraint = taskConstraintBounds(task, durationDays, options.projectStart)
     const earlyStartDay = links.length === 0
-      ? 0
+      ? Math.max(0, constraint.lowerStartDay)
       : Math.max(0, ...links.map((link) => {
           const predecessor = earlyById.get(link.taskId)
           if (!predecessor) {
             throw new Error(`任务「${task.label ?? task.id}」引用了不存在的前置任务`)
           }
           return forwardConstraintStartDay(predecessor, durationDays, link)
-        }))
+        }), constraint.lowerStartDay)
     const earlyFinishDay = earlyStartDay + durationDays
     earlyById.set(task.id, { earlyStartDay, earlyFinishDay })
 
@@ -132,9 +162,12 @@ export function calculateCpm(tasks, options = {}) {
   const lateById = new Map()
   for (const task of [...sortedTasks].reverse()) {
     const successors = successorRelations.get(task.id) ?? []
+    const durationDays = Number(task.durationDays)
+    const constraint = taskConstraintBounds(task, durationDays, options.projectStart)
+    const constraintFinishBound = constraint.upperStartDay + durationDays
     const lateFinishDay = successors.length === 0
-      ? requiredFinishDay
-      : Math.min(requiredFinishDay, ...successors.map((relation) => {
+      ? Math.min(requiredFinishDay, constraintFinishBound)
+      : Math.min(requiredFinishDay, constraintFinishBound, ...successors.map((relation) => {
           const successor = lateById.get(relation.taskId)
           const predecessor = byId.get(task.id)
           return backwardPredecessorFinishBound(
@@ -145,7 +178,7 @@ export function calculateCpm(tasks, options = {}) {
         }))
     lateById.set(task.id, {
       lateFinishDay,
-      lateStartDay: lateFinishDay - Number(task.durationDays),
+      lateStartDay: lateFinishDay - durationDays,
     })
   }
 
@@ -172,7 +205,7 @@ export function calculateCpm(tasks, options = {}) {
       ...late,
       totalFloatDays,
       freeFloatDays,
-      critical: totalFloatDays === 0,
+      critical: totalFloatDays <= 0,
     })
   }
 

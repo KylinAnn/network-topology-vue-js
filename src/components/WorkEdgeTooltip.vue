@@ -35,7 +35,7 @@ const props = defineProps({
   svgHeight: { type: Number, required: true },
   fontScale: { type: Number, default: DEFAULT_FONT_SCALE },
   statusDate: { type: String, default: STATUS_DATE },
-  projectStart: { type: String, default: PROJECT_START },
+  projectStart: { type: [String, Object], default: PROJECT_START },
 })
 
 const fs = (base) => scaledFontSize(base, props.fontScale)
@@ -75,10 +75,10 @@ const rows = computed(() => {
   }
 
   const status = workStatus(props.work, props.statusDate, props.projectStart)
-  const plannedRange = formatPlannedRange(props.work.plannedStart, props.work.plannedEnd)
+  const plannedRange = formatPlannedRange(props.work.plannedStart, props.work.plannedEndDisplay ?? props.work.plannedEnd)
   const latestRange = formatPlannedRange(
     props.work.latestStart ?? props.work.plannedStart,
-    props.work.latestEnd ?? props.work.plannedEnd,
+    props.work.latestEndDisplay ?? props.work.latestEnd ?? props.work.plannedEndDisplay ?? props.work.plannedEnd,
   )
   const cpmRows = [
     { label: '理想时间 ES/EF', value: plannedRange },
